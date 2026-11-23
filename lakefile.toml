@@ -1,0 +1,22 @@
+name = "verified-simdjson"
+version = "0.1.0"
+defaultTargets = ["SimdJson"]
+weakLeanArgs = ["-M", "12288"]
+moreGlobalServerArgs = ["-M", "12288"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[require]]
+name = "arm64"
+path = "third_party/arm64-semantics/Arm64"
+
+[[require]]
+name = "prooflib"
+path = "third_party/arm64-semantics/ProofLib"
+
+[[lean_lib]]
+name = "SimdJson"
+roots = ["SimdJson"]
+globs = ["SimdJson", "SimdJson.*"]
