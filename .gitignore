@@ -3,3 +3,4 @@ third_party/arm64-semantics/.lake/
 build/
 *.o
 *.dSYM/
+.beam/

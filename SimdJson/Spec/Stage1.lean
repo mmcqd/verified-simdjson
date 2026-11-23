@@ -4,7 +4,11 @@
 Simple, byte-by-byte reference specifications for:
 1. 64-bit `prefixXor` (quote bitmask → in-string bitmask, computed via `PMULL`),
 2. Structural character / pseudo-structural token indexing (matching `simdjson` Stage 1),
-3. RFC 3629 UTF-8 validation.
+   both the in-string-only escape variant (`stage1Index`) and the global backslash-escape
+   variant (`stage1IndexGlobal`, matching upstream `simdjson` and our AArch64 kernel),
+   plus the 64-byte block step (`stage1BlockStep`),
+3. The 24 KB bitmask-flattening lookup table (`stage1LutWord`),
+4. RFC 3629 UTF-8 validation (`isValidUtf8`).
 -/
 
 namespace SimdJson.Spec
@@ -44,7 +48,47 @@ structure Stage1Result where
   unclosedString : Bool
   deriving DecidableEq, Repr
 
-/-- Reference byte-by-byte `simdjson` Stage 1 structural indexer.
+/-- Single-byte transition of the in-string-only escape scanner. -/
+def stage1StepInStr (st : Stage1State) (b : UInt8) : Bool × Stage1State :=
+  if st.inString then
+    if st.escaped then
+      (false, { st with escaped := false })
+    else if b == 0x5c then -- '\\'
+      (false, { st with escaped := true })
+    else if b == 0x22 then -- '"'
+      (false, { st with inString := false })
+    else
+      (false, st)
+  else
+    if b == 0x22 then -- '"'
+      (true, { inString := true, escaped := false, prevWasScalar := false })
+    else if isStructuralOp b then
+      (true, { st with prevWasScalar := false })
+    else if isWhitespace b then
+      (false, { st with prevWasScalar := false })
+    else
+      (!st.prevWasScalar, { st with prevWasScalar := true })
+
+/-- Single-byte transition of the global backslash-escape scanner (matching `simdjson`
+    Stage 1's `find_escaped` carry-chain and our AArch64 kernel).
+    Agrees identically with `stage1StepInStr` whenever `'\\'` never appears outside strings
+    (in particular, on all valid RFC 8259 JSON documents). -/
+def stage1StepGlobal (st : Stage1State) (b : UInt8) : Bool × Stage1State :=
+  let nextEsc := !st.escaped && (b == 0x5c)
+  let realQ := (b == 0x22) && !st.escaped
+  if st.inString then
+    (false, { inString := !realQ, escaped := nextEsc, prevWasScalar := false })
+  else
+    if realQ then
+      (true, { inString := true, escaped := nextEsc, prevWasScalar := false })
+    else if isStructuralOp b then
+      (true, { inString := false, escaped := nextEsc, prevWasScalar := false })
+    else if isWhitespace b then
+      (false, { inString := false, escaped := nextEsc, prevWasScalar := false })
+    else
+      (!st.prevWasScalar, { inString := false, escaped := nextEsc, prevWasScalar := true })
+
+/-- Reference byte-by-byte `simdjson` Stage 1 structural indexer (in-string-only escape).
     Emits the byte offset of every structural operator (`{}[]:,`), opening quote (`"`),
     and start of every pseudo-scalar token (numbers, `true`, `false`, `null`, etc.)
     outside of string literals. -/
@@ -52,28 +96,69 @@ def stage1Index (input : ByteArray) : Stage1Result := Id.run do
   let mut st : Stage1State := {}
   let mut out : Array Nat := #[]
   for i in [:input.size] do
-    let b := input.get! i
-    if st.inString then
-      if st.escaped then
-        st := { st with escaped := false }
-      else if b == 0x5c then -- '\\'
-        st := { st with escaped := true }
-      else if b == 0x22 then -- '"'
-        st := { st with inString := false }
-    else
-      if b == 0x22 then -- '"'
-        out := out.push i
-        st := { inString := true, escaped := false, prevWasScalar := false }
-      else if isStructuralOp b then
-        out := out.push i
-        st := { st with prevWasScalar := false }
-      else if isWhitespace b then
-        st := { st with prevWasScalar := false }
-      else
-        if !st.prevWasScalar then
-          out := out.push i
-        st := { st with prevWasScalar := true }
+    let (emit, st') := stage1StepInStr st (input.get! i)
+    if emit then out := out.push i
+    st := st'
   return { indices := out, unclosedString := st.inString }
+
+/-- Reference byte-by-byte Stage 1 structural indexer with global backslash-escape tracking
+    (exact specification of upstream `simdjson` Stage 1 and `_simdjson_stage1_lut`). -/
+def stage1IndexGlobal (input : ByteArray) : Stage1Result := Id.run do
+  let mut st : Stage1State := {}
+  let mut out : Array Nat := #[]
+  for i in [:input.size] do
+    let (emit, st') := stage1StepGlobal st (input.get! i)
+    if emit then out := out.push i
+    st := st'
+  return { indices := out, unclosedString := st.inString }
+
+/-- Sequential 64-byte block specification: runs `stage1StepGlobal` for `i = 0..63`
+    and packs the emitted bits into a `BitVec 64` alongside the final `Stage1State`. -/
+def stage1BlockStep (bytes : Fin 64 → UInt8) (st0 : Stage1State) : BitVec 64 × Stage1State :=
+  (List.finRange 64).foldl
+    (fun (acc : BitVec 64 × Stage1State) (i : Fin 64) =>
+      let (emit, st') := stage1StepGlobal acc.2 (bytes i)
+      let mask' := if emit then acc.1 ||| (1#64 <<< i.val) else acc.1
+      (mask', st'))
+    (0#64, st0)
+
+/-- Pack `Stage1State` into the 3-bit state word used by `_simdjson_stage1_block`:
+    bit 0 = `escaped`, bit 1 = `inString`, bit 2 = `prevWasScalar`. -/
+def packStage1State (st : Stage1State) : BitVec 64 :=
+  (if st.escaped then 1#64 else 0#64) |||
+  (if st.inString then 2#64 else 0#64) |||
+  (if st.prevWasScalar then 4#64 else 0#64)
+
+/-- Ascending list of set bit positions in an 8-bit mask `m`. -/
+def bitsOfByte (m : BitVec 8) : List Nat :=
+  (List.range 8).filter (fun b => m.getLsbD b)
+
+/-- Ascending list of set bit positions in a 64-bit mask `m`. -/
+def bitsOfU64 (m : BitVec 64) : List Nat :=
+  (List.range 64).filter (fun b => m.getLsbD b)
+
+/-- Exact specification of the 6,144 `uint32_t` words (24,576 bytes) in the Stage 1
+    bitmask-flattening LUT initialized by `simdjson_stage1_init_lut`:
+    - `idx < 4096`: 4 copies `c = idx / 1024`, mask `m = (idx % 1024) / 4`, lane `j = idx % 4`,
+      value `(bitsOfByte m)[j]?.getD 0 + 8 * c`
+    - `4096 ≤ idx < 6144`: dense table, mask `m = (idx - 4096) / 8`, lane `j = (idx - 4096) % 8`,
+      value `(bitsOfByte m)[j]?.getD 0`. -/
+def stage1LutWord (idx : Nat) : BitVec 32 :=
+  if idx < 4096 then
+    let c := idx / 1024
+    let rem := idx % 1024
+    let m := BitVec.ofNat 8 (rem / 4)
+    let j := rem % 4
+    let b := (bitsOfByte m)[j]?.getD 0
+    BitVec.ofNat 32 (b + 8 * c)
+  else if idx < 6144 then
+    let d := idx - 4096
+    let m := BitVec.ofNat 8 (d / 8)
+    let j := d % 8
+    let b := (bitsOfByte m)[j]?.getD 0
+    BitVec.ofNat 32 b
+  else
+    0#32
 
 /-- RFC 3629 UTF-8 byte-sequence validation (rejects overlongs, surrogates U+D800..U+DFFF,
     and code points > U+10FFFF). -/

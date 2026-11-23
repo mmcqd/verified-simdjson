@@ -1,10 +1,12 @@
 CC := clang
+CXX := clang++
 ARCH_FLAGS := -arch arm64 -mcpu=native
 BUILD := build
+SIMDJSON_PREFIX := $(shell brew --prefix simdjson 2>/dev/null || echo /opt/homebrew/opt/simdjson)
 
-.PHONY: all smoke extract lean clean
+.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean
 
-all: smoke extract
+all: smoke stage1-block stage1 extract
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -18,22 +20,63 @@ $(BUILD)/smoke_bench: $(BUILD)/smoke.o bench/smoke_bench.c
 smoke: $(BUILD)/smoke_bench
 	./$(BUILD)/smoke_bench
 
-extract: $(BUILD)/smoke.o
+$(BUILD)/stage1_block.o: asm/stage1_block.S | $(BUILD)
+	$(CC) $(ARCH_FLAGS) -c $< -o $@
+
+$(BUILD)/stage1_block_test: $(BUILD)/stage1_block.o bench/stage1_block_test.c
+	$(CC) $(ARCH_FLAGS) -O3 bench/stage1_block_test.c $(BUILD)/stage1_block.o -o $@
+
+stage1-block: $(BUILD)/stage1_block_test
+	./$(BUILD)/stage1_block_test
+
+$(BUILD)/stage1.o: asm/stage1.S | $(BUILD)
+	$(CC) $(ARCH_FLAGS) -c $< -o $@
+
+$(BUILD)/stage1_lut.o: asm/stage1_lut.c include/verified_simdjson.h | $(BUILD)
+	$(CC) $(ARCH_FLAGS) -O3 -Iinclude -c $< -o $@
+
+$(BUILD)/stage1_bench: $(BUILD)/stage1.o $(BUILD)/stage1_lut.o bench/stage1_bench.cpp include/verified_simdjson.h
+	$(CXX) $(ARCH_FLAGS) -O3 -std=c++20 -Iinclude -I$(SIMDJSON_PREFIX)/include \
+		bench/stage1_bench.cpp $(BUILD)/stage1.o $(BUILD)/stage1_lut.o \
+		$(SIMDJSON_PREFIX)/lib/libsimdjson_static.a -o $@
+
+stage1: $(BUILD)/stage1_bench
+	./$(BUILD)/stage1_bench
+
+extract: $(BUILD)/smoke.o $(BUILD)/stage1_block.o $(BUILD)/stage1.o
 	python3 scripts/extract_macho_text.py $(BUILD)/smoke.o \
 		--out SimdJson/Generated/SmokeCode.lean \
 		--namespace SimdJson.Generated \
 		--def-name prefixXorWords
+	python3 scripts/extract_macho_text.py $(BUILD)/stage1_block.o \
+		--out SimdJson/Generated/Stage1BlockCode.lean \
+		--namespace SimdJson.Generated \
+		--def-name stage1BlockWords
+	python3 scripts/extract_macho_text.py $(BUILD)/stage1.o \
+		--out SimdJson/Generated/Stage1Code.lean \
+		--namespace SimdJson.Generated \
+		--def-name stage1Words
+	@if [ -f SimdJson/Generated/Stage1Labels.lean ]; then \
+		cp SimdJson/Generated/Stage1Labels.lean $(BUILD)/Stage1Labels.prev.lean; fi
+	python3 scripts/gen_labels.py $(BUILD)/stage1.o \
+		--out SimdJson/Generated/Stage1Labels.lean \
+		--namespace SimdJson.Generated.Stage1Labels
+
+# After `make extract` changed the code layout: shift the literal offsets inside the block
+# proofs (dry run; use `make renumber APPLY=--apply` to rewrite the files).
+renumber:
+	python3 scripts/renumber_offsets.py --old $(BUILD)/Stage1Labels.prev.lean \
+		--new SimdJson/Generated/Stage1Labels.lean $(APPLY) SimdJson/Proofs/*.lean
 
 lean: extract
 	lake build SimdJson
 
-clean:
-	rm -rf $(BUILD)
-
-SIMDJSON_PREFIX := $(shell brew --prefix simdjson 2>/dev/null || echo /opt/homebrew/opt/simdjson)
-
 $(BUILD)/simdjson_baseline: bench/simdjson_baseline.cpp | $(BUILD)
-	clang++ $(ARCH_FLAGS) -O3 -std=c++17 -I$(SIMDJSON_PREFIX)/include $< $(SIMDJSON_PREFIX)/lib/libsimdjson_static.a -o $@
+	$(CXX) $(ARCH_FLAGS) -O3 -std=c++17 -I$(SIMDJSON_PREFIX)/include $< \
+		$(SIMDJSON_PREFIX)/lib/libsimdjson_static.a -o $@
 
 baseline: $(BUILD)/simdjson_baseline
 	./$(BUILD)/simdjson_baseline
+
+clean:
+	rm -rf $(BUILD)
