@@ -124,7 +124,7 @@ abbrev big_sub : BitVec 64 := 0x2784#64
 
 -- `nop` padding immediately before a label (read by `renumber_offsets.py`, which
 -- does not count it as part of the preceding block):
--- padding_before a_lb 8
+-- padding_before a_lb 4
 -- padding_before a_lc 12
 -- padding_before object_first_field 4
 -- padding_before object_continue 4

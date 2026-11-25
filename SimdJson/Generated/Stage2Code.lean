@@ -17,86 +17,86 @@ Disassembly of `stage2.o`:
         10: a9136bf9     	stp	x25, x26, [sp, #0x130]
         14: a91473fb     	stp	x27, x28, [sp, #0x140]
         18: a9157bfd     	stp	x29, x30, [sp, #0x150]
-        1c: 8b03084a     	add	x10, x2, x3, lsl #2
-        20: 29000541     	stp	w1, w1, [x10]
-        24: 29010541     	stp	w1, w1, [x10, #0x8]
-        28: 29020541     	stp	w1, w1, [x10, #0x10]
-        2c: 29030541     	stp	w1, w1, [x10, #0x18]
-        30: b400cd23     	cbz	x3, 0x19d4 <.Lfail>
-        34: aa0a03e3     	mov	x3, x10
-        38: 8b010001     	add	x1, x0, x1
-        3c: a94020c6     	ldp	x6, x8, [x6]
-        40: b100051f     	cmn	x8, #0x1
-        44: 540000e0     	b.eq	0x60 <ltmp0+0x60>
-        48: d346fd09     	lsr	x9, x8, #6
-        4c: f86978c9     	ldr	x9, [x6, x9, lsl #3]
-        50: dac00129     	rbit	x9, x9
-        54: dac01129     	clz	x9, x9
-        58: 8b090108     	add	x8, x8, x9
-        5c: 14000002     	b	0x64 <ltmp0+0x64>
-        60: cb000028     	sub	x8, x1, x0
-        64: aa0403f1     	mov	x17, x4
-        68: aa0403f0     	mov	x16, x4
-        6c: 91002084     	add	x4, x4, #0x8
-        70: aa0503fc     	mov	x28, x5
-        74: d2e44013     	mov	x19, #0x2200000000000000 ; =2449958197289549824
-        78: d2ed8014     	mov	x20, #0x6c00000000000000 ; =7782220156096217088
-        7c: d280001d     	mov	x29, #0x0               ; =0
-        80: d2800c97     	mov	x23, #0x64              ; =100
-        84: f2a00157     	movk	x23, #0xa, lsl #16
-        88: f2c00037     	movk	x23, #0x1, lsl #32
-        8c: 910203f8     	add	x24, sp, #0x80
-        90: 910400f9     	add	x25, x7, #0x100
-        94: d2ec801a     	mov	x26, #0x6400000000000000 ; =7205759403792793600
-        98: 911e80fb     	add	x27, x7, #0x7a0
-        9c: 4f01e610     	movi.16b	v16, #0x30
-        a0: 4f00e551     	movi.16b	v17, #0xa
-        a4: 4f00e7f8     	movi.16b	v24, #0x1f
-        a8: 4f07e7f9     	movi.16b	v25, #0xff
-        ac: 4f00e400     	movi.16b	v0, #0x0
-        b0: 4f01e401     	movi.16b	v1, #0x20
-        b4: ad0b83e0     	stp	q0, q0, [sp, #0x170]
-        b8: ad0c87e1     	stp	q1, q1, [sp, #0x190]
-        bc: 91400cea     	add	x10, x7, #0x3, lsl #12  ; =0x3000
-        c0: 910d414a     	add	x10, x10, #0x350
-        c4: ad404d52     	ldp	q18, q19, [x10]
-        c8: ad415554     	ldp	q20, q21, [x10, #0x20]
-        cc: ad425d56     	ldp	q22, q23, [x10, #0x40]
-        d0: f9405155     	ldr	x21, [x10, #0xa0]
-        d4: f9407156     	ldr	x22, [x10, #0xe0]
-        d8: 1000c7e9     	adr	x9, 0x19d4 <.Lfail>
-        dc: 10000fea     	adr	x10, 0x2d8 <.La_num>
-        e0: a9002be9     	stp	x9, x10, [sp]
-        e4: f90023ea     	str	x10, [sp, #0x40]
-        e8: 1000632a     	adr	x10, 0xd4c <.Lo_num>
-        ec: a9082be9     	stp	x9, x10, [sp, #0x80]
-        f0: f90063ea     	str	x10, [sp, #0xc0]
-        f4: 10000a89     	adr	x9, 0x244 <.La_str>
-        f8: 10003faa     	adr	x10, 0x8ec <.La_true>
-        fc: a9012be9     	stp	x9, x10, [sp, #0x10]
-       100: 100059a9     	adr	x9, 0xc34 <.Lo_str>
-       104: 1000a00a     	adr	x10, 0x1504 <.Lo_true>
-       108: a9092be9     	stp	x9, x10, [sp, #0x90]
-       10c: 10004449     	adr	x9, 0x994 <.La_false>
-       110: 1000418a     	adr	x10, 0x940 <.La_null>
-       114: a9022be9     	stp	x9, x10, [sp, #0x20]
-       118: 1000ad69     	adr	x9, 0x16c4 <.Lo_false>
-       11c: 1000a64a     	adr	x10, 0x15e4 <.Lo_null>
-       120: a90a2be9     	stp	x9, x10, [sp, #0xa0]
-       124: 100001e9     	adr	x9, 0x160 <.La_lb>
-       128: 10004b4a     	adr	x10, 0xa90 <.La_lc>
-       12c: a9032be9     	stp	x9, x10, [sp, #0x30]
-       130: 100003e9     	adr	x9, 0x1ac <.Lo_lb>
-       134: 10004cea     	adr	x10, 0xad0 <.Lo_lc>
-       138: a90b2be9     	stp	x9, x10, [sp, #0xb0]
-       13c: b8404449     	ldr	w9, [x2], #0x4
-       140: 3869680a     	ldrb	w10, [x0, x9]
-       144: 71016d5f     	cmp	w10, #0x5b
-       148: 54000580     	b.eq	0x1f8 <.Lr_lb>
-       14c: 7101ed5f     	cmp	w10, #0x7b
-       150: 54004e00     	b.eq	0xb10 <.Lr_lc>
-       154: 140005c7     	b	0x1870 <.Lroot_scalar>
-       158: d503201f     	nop
+        1c: b400cdc3     	cbz	x3, 0x19d4 <.Lfail>
+        20: 8b03084a     	add	x10, x2, x3, lsl #2
+        24: b9400049     	ldr	w9, [x2]
+        28: 29002549     	stp	w9, w9, [x10]
+        2c: 29012549     	stp	w9, w9, [x10, #0x8]
+        30: 29022549     	stp	w9, w9, [x10, #0x10]
+        34: 29032549     	stp	w9, w9, [x10, #0x18]
+        38: aa0a03e3     	mov	x3, x10
+        3c: 8b010001     	add	x1, x0, x1
+        40: a94020c6     	ldp	x6, x8, [x6]
+        44: b100051f     	cmn	x8, #0x1
+        48: 540000e0     	b.eq	0x64 <ltmp0+0x64>
+        4c: d346fd09     	lsr	x9, x8, #6
+        50: f86978c9     	ldr	x9, [x6, x9, lsl #3]
+        54: dac00129     	rbit	x9, x9
+        58: dac01129     	clz	x9, x9
+        5c: 8b090108     	add	x8, x8, x9
+        60: 14000002     	b	0x68 <ltmp0+0x68>
+        64: cb000028     	sub	x8, x1, x0
+        68: aa0403f1     	mov	x17, x4
+        6c: aa0403f0     	mov	x16, x4
+        70: 91002084     	add	x4, x4, #0x8
+        74: aa0503fc     	mov	x28, x5
+        78: d2e44013     	mov	x19, #0x2200000000000000 ; =2449958197289549824
+        7c: d2ed8014     	mov	x20, #0x6c00000000000000 ; =7782220156096217088
+        80: d280001d     	mov	x29, #0x0               ; =0
+        84: d2800c97     	mov	x23, #0x64              ; =100
+        88: f2a00157     	movk	x23, #0xa, lsl #16
+        8c: f2c00037     	movk	x23, #0x1, lsl #32
+        90: 910203f8     	add	x24, sp, #0x80
+        94: 910400f9     	add	x25, x7, #0x100
+        98: d2ec801a     	mov	x26, #0x6400000000000000 ; =7205759403792793600
+        9c: 911e80fb     	add	x27, x7, #0x7a0
+        a0: 4f01e610     	movi.16b	v16, #0x30
+        a4: 4f00e551     	movi.16b	v17, #0xa
+        a8: 4f00e7f8     	movi.16b	v24, #0x1f
+        ac: 4f07e7f9     	movi.16b	v25, #0xff
+        b0: 4f00e400     	movi.16b	v0, #0x0
+        b4: 4f01e401     	movi.16b	v1, #0x20
+        b8: ad0b83e0     	stp	q0, q0, [sp, #0x170]
+        bc: ad0c87e1     	stp	q1, q1, [sp, #0x190]
+        c0: 91400cea     	add	x10, x7, #0x3, lsl #12  ; =0x3000
+        c4: 910d414a     	add	x10, x10, #0x350
+        c8: ad404d52     	ldp	q18, q19, [x10]
+        cc: ad415554     	ldp	q20, q21, [x10, #0x20]
+        d0: ad425d56     	ldp	q22, q23, [x10, #0x40]
+        d4: f9405155     	ldr	x21, [x10, #0xa0]
+        d8: f9407156     	ldr	x22, [x10, #0xe0]
+        dc: 1000c7c9     	adr	x9, 0x19d4 <.Lfail>
+        e0: 10000fca     	adr	x10, 0x2d8 <.La_num>
+        e4: a9002be9     	stp	x9, x10, [sp]
+        e8: f90023ea     	str	x10, [sp, #0x40]
+        ec: 1000630a     	adr	x10, 0xd4c <.Lo_num>
+        f0: a9082be9     	stp	x9, x10, [sp, #0x80]
+        f4: f90063ea     	str	x10, [sp, #0xc0]
+        f8: 10000a69     	adr	x9, 0x244 <.La_str>
+        fc: 10003f8a     	adr	x10, 0x8ec <.La_true>
+       100: a9012be9     	stp	x9, x10, [sp, #0x10]
+       104: 10005989     	adr	x9, 0xc34 <.Lo_str>
+       108: 10009fea     	adr	x10, 0x1504 <.Lo_true>
+       10c: a9092be9     	stp	x9, x10, [sp, #0x90]
+       110: 10004429     	adr	x9, 0x994 <.La_false>
+       114: 1000416a     	adr	x10, 0x940 <.La_null>
+       118: a9022be9     	stp	x9, x10, [sp, #0x20]
+       11c: 1000ad49     	adr	x9, 0x16c4 <.Lo_false>
+       120: 1000a62a     	adr	x10, 0x15e4 <.Lo_null>
+       124: a90a2be9     	stp	x9, x10, [sp, #0xa0]
+       128: 100001c9     	adr	x9, 0x160 <.La_lb>
+       12c: 10004b2a     	adr	x10, 0xa90 <.La_lc>
+       130: a9032be9     	stp	x9, x10, [sp, #0x30]
+       134: 100003c9     	adr	x9, 0x1ac <.Lo_lb>
+       138: 10004cca     	adr	x10, 0xad0 <.Lo_lc>
+       13c: a90b2be9     	stp	x9, x10, [sp, #0xb0]
+       140: b8404449     	ldr	w9, [x2], #0x4
+       144: 3869680a     	ldrb	w10, [x0, x9]
+       148: 71016d5f     	cmp	w10, #0x5b
+       14c: 54000560     	b.eq	0x1f8 <.Lr_lb>
+       150: 7101ed5f     	cmp	w10, #0x7b
+       154: 54004de0     	b.eq	0xb10 <.Lr_lc>
+       158: 140005c6     	b	0x1870 <.Lroot_scalar>
        15c: d503201f     	nop
   0000000000000160 <.La_lb>:
        160: eb03005f     	cmp	x2, x3
@@ -2671,12 +2671,13 @@ def stage2Words : List (BitVec 32) := [
   0xa9136bf9#32,
   0xa91473fb#32,
   0xa9157bfd#32,
+  0xb400cdc3#32,
   0x8b03084a#32,
-  0x29000541#32,
-  0x29010541#32,
-  0x29020541#32,
-  0x29030541#32,
-  0xb400cd23#32,
+  0xb9400049#32,
+  0x29002549#32,
+  0x29012549#32,
+  0x29022549#32,
+  0x29032549#32,
   0xaa0a03e3#32,
   0x8b010001#32,
   0xa94020c6#32,
@@ -2718,39 +2719,38 @@ def stage2Words : List (BitVec 32) := [
   0xad425d56#32,
   0xf9405155#32,
   0xf9407156#32,
-  0x1000c7e9#32,
-  0x10000fea#32,
+  0x1000c7c9#32,
+  0x10000fca#32,
   0xa9002be9#32,
   0xf90023ea#32,
-  0x1000632a#32,
+  0x1000630a#32,
   0xa9082be9#32,
   0xf90063ea#32,
-  0x10000a89#32,
-  0x10003faa#32,
+  0x10000a69#32,
+  0x10003f8a#32,
   0xa9012be9#32,
-  0x100059a9#32,
-  0x1000a00a#32,
+  0x10005989#32,
+  0x10009fea#32,
   0xa9092be9#32,
-  0x10004449#32,
-  0x1000418a#32,
+  0x10004429#32,
+  0x1000416a#32,
   0xa9022be9#32,
-  0x1000ad69#32,
-  0x1000a64a#32,
+  0x1000ad49#32,
+  0x1000a62a#32,
   0xa90a2be9#32,
-  0x100001e9#32,
-  0x10004b4a#32,
+  0x100001c9#32,
+  0x10004b2a#32,
   0xa9032be9#32,
-  0x100003e9#32,
-  0x10004cea#32,
+  0x100003c9#32,
+  0x10004cca#32,
   0xa90b2be9#32,
   0xb8404449#32,
   0x3869680a#32,
   0x71016d5f#32,
-  0x54000580#32,
+  0x54000560#32,
   0x7101ed5f#32,
-  0x54004e00#32,
-  0x140005c7#32,
-  0xd503201f#32,
+  0x54004de0#32,
+  0x140005c6#32,
   0xd503201f#32,
   0xeb03005f#32,
   0x5400c388#32,

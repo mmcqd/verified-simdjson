@@ -5,7 +5,7 @@
 //                              const uint8_t *tables);
 //
 //   buf      input; 64 bytes after buf[len) must be readable (any contents)
-//   idx      the n structural offsets from the extended Stage 1 (stage1x); idx[n..n+8) writable
+//   idx      the n structural offsets from Stage 1; idx[n..n+8) writable (sentinels, see the prologue)
 //   tape     output, 64-bit words (capacity: 2 words per index + 2)
 //   strbuf   decoded/copied strings, each as [u32 len][len bytes][u8 0x00] (capacity: 3*len + 64)
 //   ext      ext[0] = backslash bitmap, ext[1] = bs_start (as written by stage1x); one word
@@ -629,12 +629,19 @@ _simdjson_stage2:
     stp     x27, x28, [sp, #320]
     stp     x29, x30, [sp, #336]
 
-    add     x10, x2, x3, lsl #2         // idx limit
-    stp     w1, w1, [x10]               // 8 sentinel indices = len
-    stp     w1, w1, [x10, #8]
-    stp     w1, w1, [x10, #16]
-    stp     w1, w1, [x10, #24]
     cbz     x3, .Lfail
+    add     x10, x2, x3, lsl #2         // idx limit
+    // 8 sentinel indices = idx[0]. Containers are only entered when the byte at idx[0] is '['
+    // or '{', so inside a container every index read past the limit yields an opener: where a
+    // value may start it is rejected by the `cmp x2, x3` in ARRAY_OPEN / OBJECT_OPEN, and
+    // everywhere else ('"', ',', ':', a closer expected) it is simply the wrong byte. (A
+    // sentinel pointing at buf[len] would be at the mercy of the padding: with padding
+    // "true,true,..." the literal handler would run past the sentinels and the tape.)
+    ldr     w9, [x2]
+    stp     w9, w9, [x10]
+    stp     w9, w9, [x10, #8]
+    stp     w9, w9, [x10, #16]
+    stp     w9, w9, [x10, #24]
     mov     x3, x10
     add     x1, x0, x1                  // end of input
     ldp     x6, x8, [x6]                // bitmap, bs_start
