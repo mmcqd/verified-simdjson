@@ -11,8 +11,10 @@ The file contains, in one text section and with no relocations:
     are about) with their local labels prefixed so that the two can share a file;
   * Stage 1's 24,576-byte lookup table and Stage 2's 13,392-byte table block as data.
 
-`scripts/mkelf.py` wraps the assembled bytes in an ELF file. The memory layout constants below
-are shared with it (it imports this module).
+The tables start on a page boundary, so that `scripts/mkelf.py`, which wraps the assembled bytes
+in an ELF file, can map the code read + execute and the tables read-only. Work memory is taken
+from the program break at run time (see the comment at `_start`), so the file has no data
+segment.
 """
 import argparse
 import re
@@ -21,34 +23,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# ---- memory layout of the executable (shared with mkelf.py) -------------------------------
-MAX_INPUT = 64 << 20            # largest input accepted, in bytes
-TEXT_VADDR = 0x400000           # code and tables, read + execute
-BSS_VADDR = 0x10000000          # work buffers, read + write, zero-filled by the loader
+# ---- constants shared with mkelf.py ---------------------------------------------------------
+TEXT_VADDR = 0x400000           # code (read + execute); the tables follow on the next page (read)
+CHUNK = 1 << 20                 # the input buffer grows by this many bytes at a time
+MAX_INPUT = (1 << 31) - 1       # largest input accepted: the kernels' own limit
 
 
-def _align(n, a=64):
-    return (n + a - 1) // a * a
-
-
-def layout():
-    """Offsets of the work buffers inside the zero-filled segment, and its size."""
-    off = {}
-    cur = 0
-    for name, size in [
-        ("EXT", 16),                                   # Stage 1's `extra` block: bitmap address, bs_start
-        ("PAD", 32),
-        ("HDR", 16),                                   # output header; the tape follows it directly
-        ("TAPE", 8 * (2 * MAX_INPUT + 2)),
-        ("IDX", 4 * (MAX_INPUT + 16)),
-        ("BITMAP", 8 * (MAX_INPUT // 64 + 2)),
-        ("STRBUF", 3 * MAX_INPUT + 64),
-        ("INPUT", MAX_INPUT + 64),
-    ]:
-        off[name] = cur
-        cur = cur + size if name in ("EXT", "PAD", "HDR") else _align(cur + size)
-    assert off["TAPE"] == off["HDR"] + 16
-    return off, _align(cur, 4096)
+def work_bytes(n):
+    """Bytes of work area the program allocates for an input of `n` bytes (before rounding up to
+    a page): 64 (the `extra` block, padding, the output header), the tape, the backslash bitmap,
+    the index array and the string buffer."""
+    return 64 + 16 * (n + 1) + 8 * ((n >> 6) + 2) + 4 * (n + 16) + (3 * n + 64)
 
 
 def stage1_lut():
@@ -74,52 +59,85 @@ DRIVER = r"""
 // ---------------------------------------------------------------------------------------------
 // The program. Linux AArch64, no libc: the kernel enters at `_start`.
 //
-//   stdin   a JSON text of at most MAX_INPUT bytes
+//   stdin   a JSON text shorter than 2 GiB
 //   stdout  if the text is JSON (RFC 8259) whose value simdjson::dom can represent:
 //             [u64 nwords] [u64 nstr] [nwords tape words] [nstr string-buffer bytes]
-//           (little-endian; the tape format is described at the top of the Stage 2 kernel below);
-//           otherwise nothing
-//   exit    0 parsed; 1 not JSON; 2 input longer than MAX_INPUT; 3 read or write error
+//           (little-endian; nstr = 3 * length + 64; the tape format is described at the top of
+//           the Stage 2 kernel below); otherwise nothing
+//   exit    0 parsed; 1 not JSON; 2 input of 2 GiB or more; 3 read or write error;
+//           4 the kernel refused memory
 //
-// Memory: the work buffers live in one zero-filled read-write segment at BSS_ADDR (see the
-// layout constants above; scripts/mkelf.py builds the matching ELF file).
-// Registers: x19 input buffer, x20 input length, x21 `extra` block, x22 output header,
-//            x23 string-buffer byte count.
+// Memory comes from the program break (`brk`), which starts page-aligned after the image:
+//
+//   x19           the input buffer: x22 bytes (a multiple of 1 MiB), of which the first x20 hold
+//                 input; at least 64 readable bytes always follow the input
+//   x21 = x19+x22 the work area, allocated once the length is known (len = x20):
+//                   +0   `extra` block for the kernels: [bitmap address] [bs_start]
+//                   +48  output header: [nwords] [nstr]
+//                   +64  tape:             16 * (len + 1) bytes             (x23)
+//                        backslash bitmap:  8 * (len / 64 + 2) bytes        (x24)
+//                        index array:       4 * (len + 16) bytes            (x25)
+//                        string buffer:     3 * len + 64 bytes              (x26)
+//                 in total 23 * len + 8 * (len / 64) + 224 bytes, rounded up to a page.
+//
+// The stack is used only by the kernels (at most 2,480 bytes below the initial sp).
 // ---------------------------------------------------------------------------------------------
-.macro LI reg, val                      // load a 32-bit constant
-    movz    \reg, #((\val) & 0xffff)
-    movk    \reg, #(((\val) >> 16) & 0xffff), lsl #16
-.endm
-
     .text
     .p2align 4
     .globl _start
 _start:
-    LI      x19, INPUT_ADDR
-    mov     x20, #0
-.Lexe_read:                             // read until end of input or one byte past the limit
+    mov     x0, #0
+    mov     x8, #214                    // brk(0): the current program break
+    svc     #0
+    add     x19, x0, #4095
+    and     x19, x19, #0xfffffffffffff000   // (already page-aligned on Linux)
+    mov     x20, #0                     // input length
+    mov     x22, #0                     // input buffer size
+.Lexe_grow:                             // the buffer is full: 1 MiB more
+    add     x22, x22, #256, lsl #12
+    add     x0, x19, x22
+    bl      .Lexe_brk
+.Lexe_read:                             // here x20 + 64 < x22
     mov     x0, #0                      // fd 0
     add     x1, x19, x20
-    LI      x2, MAX_INPUT + 1
-    sub     x2, x2, x20
+    sub     x2, x22, x20
+    sub     x2, x2, #64                 // keep 64 bytes after the input
     mov     x8, #63                     // read
     svc     #0
     cmp     x0, #0
     b.lt    .Lexe_io_error
-    b.eq    .Lexe_parse
+    b.eq    .Lexe_parse                 // end of input
     add     x20, x20, x0
-    LI      x9, MAX_INPUT
-    cmp     x20, x9
-    b.ls    .Lexe_read
-    mov     x0, #2                      // input too large
-    b       .Lexe_exit
+    lsr     x9, x20, #31
+    cbnz    x9, .Lexe_too_large         // 2 GiB or more
+    add     x9, x20, #64
+    cmp     x9, x22
+    b.hs    .Lexe_grow
+    b       .Lexe_read
 .Lexe_parse:
-    LI      x21, EXT_ADDR
-    LI      x9, BITMAP_ADDR
-    str     x9, [x21]                   // extra[0] = backslash bitmap
+    add     x21, x19, x22               // work area
+    lsr     x28, x20, #6                // len / 64
+    lsl     x9, x20, #4
+    add     x9, x9, x20, lsl #2
+    add     x9, x9, x20, lsl #1
+    add     x9, x9, x20                 // 23 * len
+    add     x9, x9, x28, lsl #3
+    add     x9, x9, #224
+    add     x9, x9, #4095
+    and     x9, x9, #0xfffffffffffff000
+    add     x0, x21, x9
+    bl      .Lexe_brk
+    add     x23, x21, #64               // tape
+    add     x9, x20, #1
+    add     x24, x23, x9, lsl #4        // backslash bitmap
+    add     x9, x28, #2
+    add     x25, x24, x9, lsl #3        // index array
+    add     x9, x20, #16
+    add     x26, x25, x9, lsl #2        // string buffer
+    str     x24, [x21]                  // extra[0] = bitmap address
     mov     x0, x19
     mov     x1, x20
-    LI      x2, IDX_ADDR
+    mov     x2, x25
     adr     x3, .Lexe_lut
     mov     x4, x21
     bl      _simdjson_stage1_lut        // x0 = number of indices, or negative
@@ -128,29 +146,34 @@ _start:
     mov     x3, x0
     mov     x0, x19
     mov     x1, x20
-    LI      x2, IDX_ADDR
-    LI      x4, TAPE_ADDR
-    LI      x5, STRBUF_ADDR
+    mov     x2, x25
+    mov     x4, x23
+    mov     x5, x26
     mov     x6, x21
     adr     x7, .Lexe_tables
     bl      _simdjson_stage2            // x0 = number of tape words, or -1
     cmp     x0, #0
     b.lt    .Lexe_not_json
-    LI      x22, HDR_ADDR
     add     x9, x20, x20, lsl #1
-    add     x23, x9, #64                // string-buffer bytes: 3 * len + 64
-    stp     x0, x23, [x22]              // header: [nwords] [nstr]; the tape follows it
-    mov     x1, x22
+    add     x27, x9, #64                // string-buffer bytes: 3 * len + 64
+    stp     x0, x27, [x21, #48]         // header: [nwords] [nstr]; the tape follows it
+    add     x1, x21, #48
     lsl     x2, x0, #3
     add     x2, x2, #16
     bl      .Lexe_write_all
-    LI      x1, STRBUF_ADDR
-    mov     x2, x23
+    mov     x1, x26
+    mov     x2, x27
     bl      .Lexe_write_all
     mov     x0, #0
     b       .Lexe_exit
 .Lexe_not_json:
     mov     x0, #1
+    b       .Lexe_exit
+.Lexe_too_large:
+    mov     x0, #2
+    b       .Lexe_exit
+.Lexe_no_memory:
+    mov     x0, #4
     b       .Lexe_exit
 .Lexe_io_error:
     mov     x0, #3
@@ -158,6 +181,15 @@ _start:
     mov     x8, #94                     // exit_group
     svc     #0
     b       .Lexe_exit
+
+// Set the program break to x0. Exits with status 4 if the kernel does not.
+.Lexe_brk:
+    mov     x9, x0
+    mov     x8, #214                    // brk
+    svc     #0                          // x0 = the break now
+    cmp     x0, x9
+    b.ne    .Lexe_no_memory
+    ret
 
 // Write x2 bytes at x1 to stdout (x2 > 0). Exits with status 3 if a write fails.
 .Lexe_write_all:
@@ -179,8 +211,6 @@ def main():
     ap.add_argument("--out", type=Path, default=ROOT / "asm/simdjson.S")
     args = ap.parse_args()
 
-    off, bss_size = layout()
-    assert BSS_VADDR + bss_size < 1 << 32, "addresses must fit the two-instruction LI macro"
     tables = args.tables.read_bytes()
     assert len(tables) == 13392, len(tables)
 
@@ -190,10 +220,6 @@ def main():
                "// GENERATED by scripts/gen_exe.py from asm/stage1.S, asm/stage2.S and the table generators;\n"
                "// edit those, not this file. Assemble with any AArch64 assembler; scripts/mkelf.py wraps the\n"
                "// resulting bytes (one text section, no relocations) in a static Linux ELF executable.\n\n")
-    out.append("// ---- layout constants (scripts/gen_exe.py: layout) ----\n")
-    out.append("    .equ MAX_INPUT, 0x%x\n" % MAX_INPUT)
-    for name in ("EXT", "HDR", "TAPE", "IDX", "BITMAP", "STRBUF", "INPUT"):
-        out.append("    .equ %s_ADDR, 0x%x\n" % (name, BSS_VADDR + off[name]))
     out.append(DRIVER)
     out.append("\n// =============================================================================================\n"
                "// Stage 1 (asm/stage1.S, verbatim; local labels prefixed `.Ls1_`)\n"
@@ -204,9 +230,10 @@ def main():
                "// =============================================================================================\n")
     out.append(kernel_source("asm/stage2.S", "s2"))
     out.append("\n// =============================================================================================\n"
-               "// Tables (read-only data in the text section)\n"
+               "// Tables: read-only data, starting on a page of their own so that the ELF file can map the\n"
+               "// code read + execute and the tables read-only\n"
                "// =============================================================================================\n")
-    out.append("    .p2align 6\n.Lexe_lut:                              // Stage 1 lookup table: 6,144 uint32\n")
+    out.append("    .p2align 12, 0\n    .globl _simdjson_rodata\n_simdjson_rodata:\n.Lexe_lut:                              // Stage 1 lookup table: 6,144 uint32\n")
     lut = stage1_lut()
     for i in range(0, len(lut), 8):
         out.append("    .long " + ", ".join("%d" % v for v in lut[i:i + 8]) + "\n")
@@ -214,10 +241,9 @@ def main():
     quads = struct.unpack("<%dQ" % (len(tables) // 8), tables)
     for i in range(0, len(quads), 4):
         out.append("    .quad " + ", ".join("0x%016x" % v for v in quads[i:i + 4]) + "\n")
-    out.append("    .p2align 4\n.Lexe_end:\n")
+    out.append("    .p2align 12, 0\n.Lexe_end:\n")
     args.out.write_text("".join(out))
-    print("wrote %s (%d lines); zero-filled segment: %d MiB at 0x%x" %
-          (args.out, "".join(out).count("\n"), bss_size >> 20, BSS_VADDR))
+    print("wrote %s (%d lines)" % (args.out, "".join(out).count("\n")))
 
 
 if __name__ == "__main__":

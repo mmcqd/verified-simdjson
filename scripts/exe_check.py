@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test the Linux executable build/exe/simdjson against the verified pipeline's reference output.
+"""Test the Linux executable exe/simdjson against the verified pipeline's reference output.
 
     python3 -I scripts/exe_check.py TAPELIST [TAPELIST ...]
 
@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = os.path.join(ROOT, "build", "exe", "simdjson")
+EXE = os.path.join(ROOT, "exe", "simdjson")
 OUT = os.path.join(ROOT, "build", "exe", "out")
 
 
@@ -60,7 +60,8 @@ def main():
     cmd = ["docker", "run", "--rm"]
     for m in sorted(mounts):
         cmd += ["-v", "%s:%s" % (m, m)]
-    script = ('k=0; while IFS= read -r f; do %s < "$f" > %s/$k.bin; echo $? > %s/$k.rc; k=$((k+1)); done < %s'
+    script = ('mkdir -p %s; ' % OUT +
+              'k=0; while IFS= read -r f; do %s < "$f" > %s/$k.bin; echo $? > %s/$k.rc; k=$((k+1)); done < %s'
               % (EXE, OUT, OUT, listfile))
     cmd += ["debian:bookworm", "sh", "-c", script]
     subprocess.run(cmd, check=True, timeout=1200)

@@ -4,18 +4,19 @@
     python3 scripts/mkelf.py build/exe/simdjson.o build/exe/simdjson
 
 The object file is Mach-O (assembled on macOS with `clang -arch arm64 -c`); it must have one text
-section and no relocations, so its bytes are position-independent machine code plus data. The
-ELF file is written by hand, with no linker:
+section and no relocations, so its bytes are position-independent machine code plus data, and a
+symbol `_simdjson_rodata` on a page boundary where the tables start. The ELF file is written by
+hand, with no linker:
 
     0x0000  ELF header (64 bytes), three program headers (56 bytes each), zero padding
-    0x1000  the text bytes
+    0x1000  the code (whole pages), then the tables (whole pages)
 
-    PT_LOAD   r-x  file 0x1000..   at TEXT_VADDR          code and tables
-    PT_LOAD   rw-  no file bytes   at BSS_VADDR           the zero-filled work buffers
-    PT_GNU_STACK rw-                                       non-executable stack
+    PT_LOAD   r-x  the code pages     at TEXT_VADDR
+    PT_LOAD   r--  the table pages    directly after
+    PT_GNU_STACK rw-                  non-executable stack
 
-There are no section headers and no symbol table. The entry point is the first text byte
-(`_start`).
+There is no data segment: the program takes its work memory from the program break. There are
+no section headers and no symbol table. The entry point is the first code byte (`_start`).
 """
 import re
 import struct
@@ -44,11 +45,21 @@ def text_bytes(obj):
     return bytes(data)
 
 
+def rodata_offset(obj):
+    out = subprocess.run(["nm", obj], check=True, capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] == "_simdjson_rodata":
+            return int(parts[0], 16)
+    sys.exit("no _simdjson_rodata symbol in %s" % obj)
+
+
 def main():
     obj, out = sys.argv[1], sys.argv[2]
     text = text_bytes(obj)
-    assert len(text) % 4 == 0
-    _, bss_size = gen_exe.layout()
+    split = rodata_offset(obj)
+    assert split % 4096 == 0 and len(text) % 4096 == 0 and 0 < split < len(text)
+    code, rodata = text[:split], text[split:]
     phnum = 3
     ehdr = struct.pack(
         "<4sBBBBB7xHHIQQQIHHHHHH",
@@ -60,15 +71,15 @@ def main():
     assert len(ehdr) == 64
     def phdr(ptype, flags, offset, vaddr, filesz, memsz, align):
         return struct.pack("<IIQQQQQQ", ptype, flags, offset, vaddr, vaddr, filesz, memsz, align)
-    phdrs = (phdr(1, 5, TEXT_OFFSET, gen_exe.TEXT_VADDR, len(text), len(text), 0x1000) +
-             phdr(1, 6, 0, gen_exe.BSS_VADDR, 0, bss_size, 0x1000) +
+    phdrs = (phdr(1, 5, TEXT_OFFSET, gen_exe.TEXT_VADDR, len(code), len(code), 0x1000) +
+             phdr(1, 4, TEXT_OFFSET + split, gen_exe.TEXT_VADDR + split, len(rodata), len(rodata), 0x1000) +
              phdr(0x6474e551, 6, 0, 0, 0, 0, 16))
     image = ehdr + phdrs
     image += b"\0" * (TEXT_OFFSET - len(image)) + text
     Path(out).write_bytes(image)
     Path(out).chmod(0o755)
-    print("wrote %s: %d bytes (text %d bytes at 0x%x, zero-filled %d MiB at 0x%x)" %
-          (out, len(image), len(text), gen_exe.TEXT_VADDR, bss_size >> 20, gen_exe.BSS_VADDR))
+    print("wrote %s: %d bytes (code %d bytes at 0x%x, tables %d bytes at 0x%x)" %
+          (out, len(image), len(code), gen_exe.TEXT_VADDR, len(rodata), gen_exe.TEXT_VADDR + split))
 
 
 if __name__ == "__main__":
