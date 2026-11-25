@@ -14,7 +14,7 @@ equality; keep it in step with `Exe/Spec.lean` — and prints every failure and 
 It also checks that the term the theorem is about, `SimdJson.Exe.elf`, is byte for byte the file
 `ELF` (default `exe/simdjson`), and that `memoryNeeded` covers what the program allocates
 (`allocated`, a transcription of the arithmetic at `_start` in `asm/simdjson.S`) on a spread of
-lengths.
+lengths, and the 2,049 MiB the input buffer can reach for an input that is too long.
 
 The inputs must be small: `parseJson` is the byte-at-a-time reference.
 -/
@@ -80,6 +80,11 @@ def main (args : List String) : IO UInt32 := do
     if memoryNeeded n < allocated n then
       bad := bad + 1
       IO.println s!"MEMORY BOUND TOO SMALL at n = {n}: needs {allocated n}, bound {memoryNeeded n}"
+  -- an input of 2 GiB or more: the buffer reaches 2049 MiB at most, and then the program exits
+  for n in [2 ^ 31, 2 ^ 31 + 1, 2 ^ 31 + 2 ^ 20 - 65, 2 ^ 31 + 2 ^ 20 - 64, 2 ^ 31 + 2 ^ 20, 2 ^ 40] do
+    if memoryNeeded n < 2049 * 2 ^ 20 then
+      bad := bad + 1
+      IO.println s!"MEMORY BOUND TOO SMALL at n = {n} (too large): bound {memoryNeeded n}"
   -- the program's behaviour
   let list ← IO.FS.readFile s!"{dir}/list.txt"
   let mut k := 0

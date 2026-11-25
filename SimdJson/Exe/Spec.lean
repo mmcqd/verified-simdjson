@@ -60,10 +60,16 @@ def Correct (input : ByteArray) (exitCode : Nat) (stdout : ByteArray) : Prop :=
     | some value => exitCode = 0 ∧ decodeOutput stdout = some value
     | none => exitCode = 1 ∧ stdout.size = 0
 
-/-- Bytes of memory that are always enough for an input of `n` bytes: 25 bytes per input byte
-    (16 for the tape, 4 for the index array, 3 for the string buffer, 1 for the input itself,
-    1/8 for the backslash bitmap, the rest slack) and 2 MiB (the input buffer grows 1 MiB at a
-    time; everything is rounded up to whole pages). Input beyond 2 GiB is not stored. -/
-def memoryNeeded (n : Nat) : Nat := 25 * min n inputLimit + 2 ^ 21
+/-- Bytes of memory that are always enough for an input of `n` bytes.
+
+    For an input the program parses (shorter than 2 GiB): 25 bytes per input byte (16 for the
+    tape, 4 for the index array, 3 for the string buffer, 1 for the input itself, 1/8 for the
+    backslash bitmap, the rest slack) and 2 MiB (the input buffer grows 1 MiB at a time;
+    everything is rounded up to whole pages).
+
+    For a longer input, which the program rejects: 2 GiB and 1 MiB, the largest the input buffer
+    gets before the program sees that the input is too long. -/
+def memoryNeeded (n : Nat) : Nat :=
+  if n < inputLimit then 25 * n + 2 ^ 21 else inputLimit + 2 ^ 20
 
 end SimdJson.Exe
