@@ -143,6 +143,26 @@ def decimalToBinary64 (negative : Bool) (mantissa : Nat) (exponent : Int) : Opti
     (binary64Bits (mantissa * 10 ^ exponent.toNat) (10 ^ (-exponent).toNat)).map
       (fun bits => UInt64.ofNat (sign + bits))
 
+/-- `decimalToBinary64` for *running* (tests, `#eval`), never for proving: the definition above
+    computes `10^|exponent|`, which is hopeless for `1e-99999999999`. With `D` the number of
+    digits of the non-zero mantissa (`10^(D-1) ≤ mantissa < 10^D`), a value with
+    `exponent + D - 1 ≥ 309` is `≥ 10^309 > DBL_MAX` and rounds to infinity, and one with
+    `exponent + D ≤ -324` is `< 10^-324 < 2^-1075` and rounds to zero; otherwise
+    `|exponent| ≤ 324 + D` and the definition is cheap. The compiler substitutes this function
+    (`implemented_by`); Lean's kernel, and hence every theorem, sees only the definition above.
+    `scripts/spec/TapeFormatCheck.lean` checks the two against each other. -/
+def decimalToBinary64Exec (negative : Bool) (mantissa : Nat) (exponent : Int) : Option UInt64 :=
+  let sign : Nat := if negative then 2 ^ 63 else 0
+  let d : Int := (Nat.toDigits 10 mantissa).length
+  if mantissa == 0 then some (UInt64.ofNat sign)
+  else if exponent + d - 1 ≥ 309 then none
+  else if exponent + d ≤ -324 then some (UInt64.ofNat sign)
+  else
+    (binary64Bits (mantissa * 10 ^ exponent.toNat) (10 ^ (-exponent).toNat)).map
+      (fun bits => UInt64.ofNat (sign + bits))
+
+attribute [implemented_by decimalToBinary64Exec] decimalToBinary64
+
 /-- **The number conversion of `simdjson::dom`.**
     * A number spelled as a bare integer (`n.integral`: no fraction, no exponent) is a 64-bit
       integer: `l` if it lies in `[-2^63, 2^63)` (so `-0` is the integer `0`), `u` if it lies in

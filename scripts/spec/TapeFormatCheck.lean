@@ -18,10 +18,10 @@ buffer), or `INPUT - -` (the kernel returned -1). Prints one line per entry:
 * `EXECDIFF` (in place of the detail) if the fast conversion used here disagrees with the
   specification's `decimalToBinary64` on some number of the input with `|exponent| ≤ 2000`.
 
-`decimalToBinary64` computes `10^|exponent|`, which is hopeless for `1e-99999999999`, so the
-driver converts numbers with `decimalToBinary64Exec` below: the same function with two shortcuts
-for exponents that are out of range anyway. It is cross-checked against the specification on
-every number whose exponent is small enough to compute.
+`decimalToBinary64` computes `10^|exponent|`, which is hopeless for `1e-99999999999`, so it runs
+as `decimalToBinary64Exec` (the same function with two shortcuts for exponents that are out of
+range anyway; see `Format/Tape.lean`). The driver cross-checks that substitution against the
+specification's definition on every number whose exponent is small enough to compute.
 -/
 open SimdJson.Spec SimdJson.Format
 
@@ -46,29 +46,18 @@ partial def render : DomValue → String
   | .array vs => "[" ++ ",".intercalate (vs.map render) ++ "]"
   | .object ms => "{" ++ ",".intercalate (ms.map fun (k, v) => renderBytes k ++ ":" ++ render v) ++ "}"
 
-/-! ## The specification's number conversion, executable on huge exponents
+/-! ## Cross-check of the fast number conversion
 
-With `D` the number of digits of the non-zero mantissa, `10^(D-1) ≤ mantissa < 10^D`:
-* `exponent + D - 1 ≥ 309`: the value is `≥ 10^309 > DBL_MAX`, so it rounds to infinity;
-* `exponent + D ≤ -324`: the value is `< 10^-324 < 2^-1075` (half the least subnormal), so it
-  rounds to (signed) zero.
-Otherwise `|exponent| ≤ 324 + D`, small enough to compute. -/
+`decimalToBinary64` runs as `decimalToBinary64Exec` (`implemented_by`, see `Format/Tape.lean`).
+`referenceBinary64` below is the specification's definition again, word for word, without that
+substitution, so the two can be compared wherever the unclamped one is cheap. -/
 
-/-- Number of decimal digits of `m > 0`. -/
-def decimalDigits (m : Nat) : Nat := (Nat.toDigits 10 m).length
-
-/-- `decimalToBinary64`, with the out-of-range shortcuts. -/
-def decimalToBinary64Exec (negative : Bool) (mantissa : Nat) (exponent : Int) : Option UInt64 :=
-  let d : Int := decimalDigits mantissa
-  if mantissa == 0 then decimalToBinary64 negative 0 0
-  else if exponent + d - 1 ≥ 309 then none
-  else if exponent + d ≤ -324 then decimalToBinary64 negative 0 0
-  else decimalToBinary64 negative mantissa exponent
-
-/-- `toDomNumber` via `decimalToBinary64Exec`. -/
-def toDomNumberExec (n : JsonNumber) : Option DomNumber :=
-  if n.integral then toDomNumber n
-  else (decimalToBinary64Exec n.negative n.mantissa n.exponent).map .double
+def referenceBinary64 (negative : Bool) (mantissa : Nat) (exponent : Int) : Option UInt64 :=
+  let sign : Nat := if negative then 2 ^ 63 else 0
+  if mantissa == 0 then some (UInt64.ofNat sign)
+  else
+    (binary64Bits (mantissa * 10 ^ exponent.toNat) (10 ^ (-exponent).toNat)).map
+      (fun bits => UInt64.ofNat (sign + bits))
 
 partial def numbers : Json → List JsonNumber
   | .number n => [n]
@@ -80,7 +69,7 @@ partial def numbers : Json → List JsonNumber
 def execAgrees (n : JsonNumber) : Bool :=
   n.exponent.natAbs > 2000 ||
     decimalToBinary64Exec n.negative n.mantissa n.exponent ==
-      decimalToBinary64 n.negative n.mantissa n.exponent
+      referenceBinary64 n.negative n.mantissa n.exponent
 
 def wordsOfBytes (b : ByteArray) : Array UInt64 := Id.run do
   let mut out : Array UInt64 := #[]
@@ -109,7 +98,7 @@ def main (args : List String) : IO Unit := do
     | [inputPath, tapePath, strbufPath] =>
       let input ← IO.FS.readBinFile inputPath
       let parsed := parseJson input
-      let expected := parsed.bind (toDomWith toDomNumberExec)
+      let expected := parsed.bind toDom
       let nums := (parsed.map numbers).getD []
       let execOk := nums.all execAgrees
       let decoded : Option (Option DomValue) ←
