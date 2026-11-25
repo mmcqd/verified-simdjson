@@ -49,19 +49,23 @@ open SimdJson.Model.Stage2 (Input S Ctl Outcome Result Reach inputOf step start 
     `cont`. (At `.arrCont`, `.objCont` and `.docEnd`, `Inv` constrains no temporary register.) -/
 def InvExceptPC (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl) (σ : S) (d : Data)
     (s : State) : Prop :=
-  Inv base c entry cont σ d { s with pc := ctlPC base (inputOf c.input) cont }
+  Inv base c entry cont σ d (s.setPC (ctlPC base (inputOf c.input) cont))
 
-/-- The control points a number can lead to. -/
-def AfterNumber (cont : Ctl) : Prop := cont = .arrCont ∨ cont = .objCont ∨ cont = .docEnd
+/-- The control points whose `Inv` constrains no temporary register and reserves no tape or
+    string-buffer room: the ones a scalar can lead to. (For a member key, which leads to no
+    control point of its own, callers use `.objCont`.) -/
+def AfterScalar (cont : Ctl) : Prop := cont = .arrCont ∨ cont = .objCont ∨ cont = .docEnd
 
-/-- What a number routine owes its caller: if it produces `result`, the function finishes
-    correctly from the state it returns in; if it rejects, the model must have failed. -/
-def RoutineReturns (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl) (σ : S)
-    (r : Option (Array UInt64 × Array UInt8)) (ret : BitVec 64) (result : Option DomNumber) : Prop :=
+/-- What a routine owes its caller: if the model state after it is `result`, the function
+    finishes correctly from the state the routine returns in (at `ret`, with everything `Inv`
+    says at `cont` for the new model state); if the routine rejects, the model must have
+    failed. -/
+def RoutineReturns (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl)
+    (r : Option (Array UInt64 × Array UInt8)) (ret : BitVec 64) (result : Option S) : Prop :=
   match result with
-  | some number =>
+  | some σ' =>
     ∀ (d' : Data) (s' : State),
-      InvExceptPC base c entry cont (pushNumber σ number) d' s' →
+      InvExceptPC base c entry cont σ' d' s' →
       s'.pc = ret →
       Run base c entry r s' (LiveMemory base c entry d')
   | none => r = none
@@ -72,13 +76,13 @@ def RoutineReturns (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl) (�
 def FallbackRoutineStatement : Prop :=
   ∀ (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl) (σ : S) (d : Data) (s : State)
     (r : Option (Array UInt64 × Array UInt8)) (p : Nat),
-    c.WellFormed → AfterNumber cont →
+    c.WellFormed → AfterScalar cont →
     InvExceptPC base c entry cont σ d s →
     s.pc = base + Stage2Labels.float_exact_fallback →
     σ.tape.size + 2 ≤ 2 * σ.k + 1 →
     p < c.input.size → s.readReg64 .x9 = BitVec.ofNat 64 p →
-    RoutineReturns base c entry cont σ r (s.readReg64 .x30)
-      ((exactFallback (inputOf c.input) p).map DomNumber.double) →
+    RoutineReturns base c entry cont r (s.readReg64 .x30)
+      ((exactFallback (inputOf c.input) p).map (fun bits => pushNumber σ (.double bits))) →
     Run base c entry r s (LiveMemory base c entry d)
 
 /-- **`.Leisel_lemire_fast`**: entered with `x14` the significand, `x10` the decimal exponent
@@ -87,7 +91,7 @@ def FallbackRoutineStatement : Prop :=
 def ElRoutineStatement : Prop :=
   ∀ (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl) (σ : S) (d : Data) (s : State)
     (r : Option (Array UInt64 × Array UInt8)) (p sig : Nat) (e : Int) (neg : Bool),
-    c.WellFormed → AfterNumber cont →
+    c.WellFormed → AfterScalar cont →
     InvExceptPC base c entry cont σ d s →
     s.pc = base + Stage2Labels.eisel_lemire_fast →
     σ.tape.size + 2 ≤ 2 * σ.k + 1 →
@@ -95,8 +99,8 @@ def ElRoutineStatement : Prop :=
     sig < 2 ^ 64 → s.readReg64 .x14 = BitVec.ofNat 64 sig →
     -2 ^ 63 ≤ e → e < 2 ^ 63 → s.readReg64 .x10 = BitVec.ofInt 64 e →
     s.readReg64 .x11 = (if neg then 1#64 else 0#64) →
-    RoutineReturns base c entry cont σ r (s.readReg64 .x30)
-      ((elSlow (inputOf c.input) p neg sig e).map DomNumber.double) →
+    RoutineReturns base c entry cont r (s.readReg64 .x30)
+      ((elSlow (inputOf c.input) p neg sig e).map (fun bits => pushNumber σ (.double bits))) →
     Run base c entry r s (LiveMemory base c entry d)
 
 /-- **`.Lnum_generic`**: entered with `w9` the number's position, `x11` whether its first byte
@@ -106,15 +110,15 @@ def ElRoutineStatement : Prop :=
 def GenericRoutineStatement : Prop :=
   ∀ (base : BitVec 64) (c : Call) (entry : State) (cont : Ctl) (σ : S) (d : Data) (s : State)
     (r : Option (Array UInt64 × Array UInt8)) (p : Nat) (root : Bool),
-    c.WellFormed → AfterNumber cont →
+    c.WellFormed → AfterScalar cont →
     InvExceptPC base c entry cont σ d s →
     s.pc = base + Stage2Labels.num_generic →
     σ.tape.size + 2 ≤ 2 * σ.k + 1 →
     p < c.input.size → s.readReg64 .x9 = BitVec.ofNat 64 p →
     s.readReg64 .x11 = (if byte (inputOf c.input) p == 0x2d then 1#64 else 0#64) →
     s.readReg64 .x15 = (if root then 2#64 else 0#64) →
-    RoutineReturns base c entry cont σ r (s.readReg64 .x30)
-      (genericNumber (inputOf c.input) p root) →
+    RoutineReturns base c entry cont r (s.readReg64 .x30)
+      ((genericNumber (inputOf c.input) p root).map (pushNumber σ)) →
     Run base c entry r s (LiveMemory base c entry d)
 
 /-- **One floating-point division is exact enough** (Clinger's fast path; to be proved from the
