@@ -12,6 +12,7 @@ can be proved independently:
 
 | statement                  | says                                                                |
 |----------------------------|---------------------------------------------------------------------|
+| `FileContentsStatement`    | the file holds the code and the tables the theorems are about        |
 | `LoadStatement`            | the file parses, and every valid start is a `Started` state          |
 | `Stage1InExeStatement`     | `stage1_correct`, for the copy of Stage 1 inside the executable      |
 | `PipelineInExeStatement`   | `PipelineStatement`, for the copy of Stage 2 inside the executable   |
@@ -36,7 +37,7 @@ namespace SimdJson.Exe
 
 open Arm64 Arm64.Process ProofLib SimdJson.Spec SimdJson.Format SimdJson.Generated
 open SimdJson.Proofs.Stage1Bridge (inputBytes)
-open SimdJson.Proofs.FlattenAsm (stage1LutMem)
+open SimdJson.Proofs.FlattenAsm (stage1LutMem u32Bytes)
 
 /-- The program the proofs step through: the executable's code (the driver, Stage 1, Stage 2) at
     the address the file maps it to, with the four system calls of `syscalls`. -/
@@ -111,11 +112,22 @@ def Finishes (inputs : ProcessInputs) (s : State) : Prop :=
     ((∃ code, sf.status = .Exited code ∧ GoodExit inputs code sf) ∨
      (sf.status = .OutOfMemory ∧ inputs.physMemAvail < memoryNeeded inputs.stdin.length))
 
-/-! ## The loader -/
+/-! ## The file and the loader -/
 
-/-- **The file loads** (to be proved): it is a well-formed image, and every valid start puts
+/-- **What is in the file** (to be proved; computation): from file offset `0x1000`, the code
+    `exeCodeWords` (the program, Stage 1, Stage 2) as little-endian words; from `0x5000`, Stage 1's
+    lookup table; from `0xb000`, Stage 2's table block. These are the code segment's and the
+    read-only segment's contents at `ExeLabels.textBase`, `ExeLabels.lut` and `ExeLabels.tables`
+    (the file maps offset `0x1000` to `textBase`). -/
+def FileContentsStatement : Prop :=
+  (elf.drop 0x1000).take (4 * exeCodeWords.length) = exeCodeWords.flatMap Program.wordToBytesLE ∧
+  (elf.drop 0x5000).take (4 * 6144) = u32Bytes 6144 stage1LutWord ∧
+  (elf.drop 0xb000).take Stage2Tables.size = Stage2Tables.tableBytes.map UInt8.toBitVec
+
+/-- **The file loads** (to be proved from `FileContentsStatement`): it is a well-formed image, and every valid start puts
     the machine in a `Started` state. -/
 def LoadStatement : Prop :=
+  FileContentsStatement →
   ∃ img, ElfImage.parse elf = .ok img ∧
     ∀ inputs : ProcessInputs, inputs.Valid →
       ∃ s0, img.loadState inputs = .ok s0 ∧ Started inputs s0
