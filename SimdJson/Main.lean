@@ -11,7 +11,7 @@ theorem and the four short definitions it is stated with; everything else is beh
 * `EveryRun` rests on the machine model (`ElfRunsTo`: the ELF loader, the AArch64 instruction
   semantics, and Linux's `read`, `write`, `brk` and `exit_group`) and on `Exe.elf`, the bytes of
   the file `exe/simdjson`.
-* `Prints` rests on `Exe.decodeOutput` (`Exe/Spec.lean`), the rule for reading the output.
+* `WritesTape` rests on `Exe.decodeOutput` (`Exe/Spec.lean`), the rule for reading the output.
 
 Companions: `simdjson_round_trip` (print a value, parse it, get it back),
 `simdjson_refuses_long_text` (2 GiB or more), and, in `Exe/Theorems.lean`,
@@ -44,9 +44,9 @@ def EveryRun (stdin : List UInt8) (memory : Nat) (ending : Nat → ByteArray →
       ending result.exitCode.toNat (Exe.toByteArray result.stdout))
     (prog := Program.pureWithSvc Exe.syscalls)
 
-/-- The run printed `value`: exit status `0`, and standard output, read as a `simdjson::dom`
-    tape by `Exe.decodeOutput`, is `value`. -/
-def Prints (value : DomValue) (exitStatus : Nat) (stdout : ByteArray) : Prop :=
+/-- The run wrote the tape of `value`: exit status `0`, and standard output is a `simdjson::dom`
+    tape that `Exe.decodeOutput` reads as `value`. -/
+def WritesTape (value : DomValue) (exitStatus : Nat) (stdout : ByteArray) : Prop :=
   exitStatus = 0 ∧ Exe.decodeOutput stdout = some value
 
 /-- The run rejected its input: exit status `1`, and nothing on standard output. -/
@@ -58,12 +58,12 @@ def Rejects (exitStatus : Nat) (stdout : ByteArray) : Prop :=
     Take any text shorter than 2 GiB, and run the executable on it with 25 bytes of memory per
     byte of text, plus 2 MiB.
 
-    * If the text is JSON with value `value`, the run prints `value`.
+    * If the text is JSON with value `value`, the run writes the tape of `value`.
     * If the text is not JSON, the run rejects it. (So does a JSON text with a number
       `simdjson::dom` cannot hold, which has no value in the sense of `IsJson`.) -/
 theorem simdjson_parses_json (text : List UInt8) (short : text.length < 2 ^ 31) :
     let run := EveryRun (stdin := text) (memory := 25 * text.length + 2 ^ 21)
-    (∀ value, IsJson text value → run (Prints value)) ∧
+    (∀ value, IsJson text value → run (WritesTape value)) ∧
     ((¬ ∃ value, IsJson text value) → run Rejects) := by
   intro run
   have hmem := Nat.le_of_eq (Exe.memoryNeeded_of_lt short)
@@ -80,11 +80,11 @@ theorem simdjson_refuses_long_text (text : List UInt8) (long : 2 ^ 31 ≤ text.l
     fun _ _ ha => Exe.answer_of_long long ha
 
 /-- **Print, then parse.** Print any well-formed value as JSON; if the text is shorter than
-    2 GiB, running the executable on it prints the value back. -/
+    2 GiB, running the executable on it writes the tape of that value. -/
 theorem simdjson_round_trip (value : DomValue) (wellFormed : value.WellFormed)
     (short : (printJson value).size < 2 ^ 31) :
     EveryRun (stdin := (printJson value).data.toList)
-      (memory := 25 * (printJson value).size + 2 ^ 21) (Prints value) := by
+      (memory := 25 * (printJson value).size + 2 ^ 21) (WritesTape value) := by
   obtain ⟨_, hj, hd⟩ := Exe.print_is_json value wellFormed
   have hlen : (printJson value).data.toList.length = (printJson value).size :=
     (Exe.HeadlineProofs.size_eq_length _).symm

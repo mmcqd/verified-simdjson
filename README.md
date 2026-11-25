@@ -21,12 +21,12 @@ around them with an end-to-end theorem.
 ```lean
 theorem simdjson_parses_json (text : List UInt8) (short : text.length < 2 ^ 31) :
     let run := EveryRun (stdin := text) (memory := 25 * text.length + 2 ^ 21)
-    (∀ value, IsJson text value → run (Prints value)) ∧
+    (∀ value, IsJson text value → run (WritesTape value)) ∧
     ((¬ ∃ value, IsJson text value) → run Rejects)
 ```
 
 Take any text shorter than 2 GiB and run the executable on it with 25 bytes of memory per byte
-of text, plus 2 MiB. If the text is JSON with value `value`, the run prints `value`; if it is
+of text, plus 2 MiB. If the text is JSON with value `value`, the run writes the tape of `value`; if it is
 not, the run rejects it. The four definitions are in the same file:
 
 * `IsJson text value`: `text` is a JSON text by the grammar of RFC 8259, and `value` is what it
@@ -35,11 +35,12 @@ not, the run rejects it. The four definitions are in the same file:
 * `EveryRun stdin memory ending`: whenever Linux starts the file in any valid way with that
   standard input and at least that much memory, the process terminates normally, writes nothing
   to standard error, and its exit status and standard output are as `ending` says;
-* `Prints value`: exit status `0`, and standard output decodes to `value`;
+* `WritesTape value`: exit status `0`, and standard output is a `simdjson::dom` tape that
+  decodes to `value`;
 * `Rejects`: exit status `1`, and nothing on standard output.
 
 With it: `simdjson_round_trip` (print any well-formed value as JSON, run the executable on the
-text, and it prints the value back) and `simdjson_refuses_long_text` (2 GiB or more: exit
+text, and it writes the tape of that value) and `simdjson_refuses_long_text` (2 GiB or more: exit
 status `2`).
 
 ### The executable, in full
