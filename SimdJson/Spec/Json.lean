@@ -34,11 +34,18 @@ namespace SimdJson.Spec
 /-- A JSON number exactly as written (RFC 8259 §6): its value is
     `(-1)^negative * mantissa * 10^exponent`. All integer and fraction digits form `mantissa`;
     `exponent` is the written exponent minus the number of fraction digits. `negative` is kept
-    separately so that `-0` is distinguishable from `0`. -/
+    separately so that `-0` is distinguishable from `0`.
+
+    `integral` records one fact about the spelling that the value does not determine: the number
+    was written as a bare integer, `[ minus ] int`, with neither a fraction nor an exponent
+    (then `exponent = 0`). RFC 8259 gives it no meaning, but every JSON library that
+    distinguishes integers from floating-point numbers decides by exactly this: `10` is an
+    integer, while `10.0`, `1e1` and `10e0` are not. -/
 structure JsonNumber where
   negative : Bool
   mantissa : Nat
   exponent : Int
+  integral : Bool
   deriving DecidableEq, Repr
 
 /-- A JSON value. Strings (and object keys) are the UTF-8 encoding of the string's code points
@@ -126,6 +133,11 @@ def parseExponent (s : List UInt8) : Option (Int × List UInt8) :=
     else some (0, s)
   | [] => some (0, s)
 
+/-- Does an exponent part start here (`e` or `E`)? -/
+def startsExponent : List UInt8 → Bool
+  | b :: _ => b == 0x65 || b == 0x45
+  | [] => false
+
 /-- `number = [ minus ] int [ frac ] [ exp ]` with `int = zero / ( digit1-9 *DIGIT )`.
     Returns the number and the unconsumed input. -/
 def parseNumber (s : List UInt8) : Option (JsonNumber × List UInt8) :=
@@ -144,10 +156,11 @@ def parseNumber (s : List UInt8) : Option (JsonNumber × List UInt8) :=
       | some (fracDigits, s) =>
         match parseExponent s with
         | none => none
-        | some (exponent, s) =>
+        | some (exponent, rest) =>
           some ({ negative
                   mantissa := decimalValue (intDigits ++ fracDigits)
-                  exponent := exponent - fracDigits.length }, s)
+                  exponent := exponent - fracDigits.length
+                  integral := fracDigits.isEmpty && !startsExponent s }, rest)
 
 /-! ## Strings (RFC 8259 §7) -/
 
