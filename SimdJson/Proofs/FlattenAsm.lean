@@ -5,6 +5,7 @@ import ProofLib.SepLogic.SliceArray
 import ProofLib.SepLogic.SymBlock.Tactic
 import SimdJson.Spec.Stage1
 import SimdJson.Proofs.Stage1Math
+import SimdJson.Proofs.NeonSteps
 import SimdJson.Generated.Stage1Code
 import SimdJson.Generated.Stage1Labels
 import SimdJson.Proofs.Stage1Prog
@@ -14,14 +15,27 @@ namespace SimdJson.Proofs.FlattenAsm
 
 open Arm64 ProofLib ProofLib.ProgramReflection SimdJson.Spec SimdJson.Generated
 open SimdJson.Proofs.Stage1Math SimdJson.Proofs.Stage1Prog
+open SimdJson.Proofs.NeonSteps (splat32)
 
-/-! ## Decoded instructions of Stage 1B and the dense path
+/-! ## Decoded instructions of the 4 Stage 1B flatten sites
 
 The decode equations `stage1_decode_0xNNN` are generated from `stage1Words`; a fetch at
 `base + 0xNNN#64` is `stage1_fetch base stage1_decode_0xNNN`. -/
 
+/- BEGIN GENERATED DECODES -/
 set_option maxRecDepth 100000 in
-gen_decodes stage1Tree stage1 [0x2dc → 0x3b4, 0x468 → 0x590]
+gen_decodes stage1Tree stage1 [0x2d8 → 0x3c8]
+set_option maxRecDepth 100000 in
+gen_decodes stage1Tree stage1 [0x420 → 0x548]
+set_option maxRecDepth 100000 in
+gen_decodes stage1Tree stage1 [0x974 → 0xb74]
+set_option maxRecDepth 100000 in
+gen_decodes stage1Tree stage1 [0xd8c → 0xe7c]
+set_option maxRecDepth 100000 in
+gen_decodes stage1Tree stage1 [0xef8 → 0x1020]
+set_option maxRecDepth 100000 in
+gen_decodes stage1Tree stage1 [0x1184 → 0x12b4]
+/- END GENERATED DECODES -/
 
 /-! ## Word arrays as byte lists: the LUT and output-buffer predicates -/
 
@@ -179,9 +193,6 @@ theorem set2_set2_eq_writeN (f : Nat → BitVec 32) (idx : Nat) (q : BitVec 128)
 
 /-! ## Lane-level semantics of the NEON operations used by Stage 1B -/
 
-/-- Broadcast a 32-bit value to the four lanes of a 128-bit vector. -/
-def splat32 (x : BitVec 32) : BitVec 128 := x ++ x ++ x ++ x
-
 /-- Lane-wise 32-bit addition (`add.4s`). -/
 def add4s (a b : BitVec 128) : BitVec 128 :=
   (laneOf a 3 + laneOf b 3) ++ (laneOf a 2 + laneOf b 2) ++
@@ -284,7 +295,8 @@ theorem exec_mov16b (s : State) (rn rd : BitVec 5) :
 
 theorem exec_movi4s_8 (s : State) (rd : BitVec 5) :
     execInst (.simdImmShift true false 0#4 0#3 0#5 8#5 rd) s =
-      (s.writeVReg128 rd (splat32 8#32)).advancePC := rfl
+      (s.writeVReg128 rd (splat32 8#32)).advancePC :=
+  NeonSteps.exec_movi4s id 0#3 8#5 rd s
 
 /-! ## `SepWP` step rules for the NEON register operations -/
 
@@ -406,6 +418,17 @@ theorem step_movi4s_8 {rd : BitVec 5}
     (s' := (s.writeVReg128 rd (splat32 8#32)).setPC (pc + 4#64)) ?_ ?_ hnext
   · rw [evalInst_simdImmShift, exec_movi4s_8]; cases s; rfl
   · cases s; rfl
+
+/-- `dup.4s vd, wn` producing `splat32 v`. -/
+theorem step_dup4s_val {rn rd : BitVec 5} {r : Reg} {v : BitVec 32}
+    (hpc : s.pc = pc) (hrun : s.status = .Running)
+    (hfetch : prog.fetch pc = some (.simdInsDup true false 0b00100#5 0b0001#4 rn rd))
+    (hr : Reg.fromZRBits rn = r) (hv : (s.readReg64 r).truncate 32 = v)
+    (hpc' : pc + 4#64 = pc')
+    (hnext : SepWP prog tgt ((s.writeVReg128 rd (splat32 v)).setPC pc') P post) :
+    SepWP prog tgt s P post := by
+  subst hr hv hpc'
+  exact NeonSteps.step_dup4s hpc hrun hfetch rfl hnext
 
 /-! ## `SepWP` step rules for the LUT loads and output-buffer stores -/
 
@@ -558,26 +581,26 @@ def preCnt (mask : BitVec 64) : Nat → Nat
   | k + 1 => preCnt mask k + cntAt mask k
 
 /-- Output words contributed by byte `k` of `mask`. -/
-def segAt (mask : BitVec 64) (baseIdx k : Nat) : List (BitVec 32) :=
-  (bitsOfByte (byteAt mask k)).map (fun b => BitVec.ofNat 32 (baseIdx + (b + k * 8)))
+def segAt (mask : BitVec 64) (baseIdx : BitVec 32) (k : Nat) : List (BitVec 32) :=
+  (bitsOfByte (byteAt mask k)).map (fun b => baseIdx + BitVec.ofNat 32 (b + k * 8))
 
 /-- Output words contributed by bytes `0, …, k - 1` of `mask`. -/
-def segsUpTo (mask : BitVec 64) (baseIdx : Nat) : Nat → List (BitVec 32)
+def segsUpTo (mask : BitVec 64) (baseIdx : BitVec 32) : Nat → List (BitVec 32)
   | 0 => []
   | k + 1 => segsUpTo mask baseIdx k ++ segAt mask baseIdx k
 
-theorem segAt_length (mask : BitVec 64) (baseIdx k : Nat) :
+theorem segAt_length (mask : BitVec 64) (baseIdx : BitVec 32) (k : Nat) :
     (segAt mask baseIdx k).length = cntAt mask k := by
   simp [segAt, cntAt, bytePopcnt]
 
-theorem segsUpTo_length (mask : BitVec 64) (baseIdx k : Nat) :
+theorem segsUpTo_length (mask : BitVec 64) (baseIdx : BitVec 32) (k : Nat) :
     (segsUpTo mask baseIdx k).length = preCnt mask k := by
   induction k with
   | zero => rfl
   | succ k ih => simp [segsUpTo, preCnt, ih, segAt_length]
 
-theorem segsUpTo_eight (mask : BitVec 64) (baseIdx : Nat) :
-    segsUpTo mask baseIdx 8 = (bitsOfU64 mask).map (fun b => BitVec.ofNat 32 (baseIdx + b)) := by
+theorem segsUpTo_eight (mask : BitVec 64) (baseIdx : BitVec 32) :
+    segsUpTo mask baseIdx 8 = (bitsOfU64 mask).map (fun b => baseIdx + BitVec.ofNat 32 b) := by
   rw [bitsOfU64_eq_flatMap_bytes]
   have hfin : List.finRange 8 = [0, 1, 2, 3, 4, 5, 6, 7] := by decide
   rw [hfin]
@@ -590,7 +613,7 @@ theorem segsUpTo_eight (mask : BitVec 64) (baseIdx : Nat) :
     v3, v4, v5, v6, v7]
 
 theorem bitsOfU64_length (mask : BitVec 64) : (bitsOfU64 mask).length = preCnt mask 8 := by
-  have h := congrArg List.length (segsUpTo_eight mask 0)
+  have h := congrArg List.length (segsUpTo_eight mask 0#32)
   rw [segsUpTo_length, List.length_map] at h
   exact h.symm
 
@@ -605,7 +628,7 @@ theorem FlatInv.init (arr : Nat → BitVec 32) (written : Nat) : FlatInv arr arr
   ⟨fun _ _ => rfl, fun _ hj => absurd hj (by simp)⟩
 
 theorem FlatInv.step {arr0 arr : Nat → BitVec 32} {written : Nat} {mask : BitVec 64}
-    {baseIdx k : Nat} (h : FlatInv arr0 arr written (segsUpTo mask baseIdx k))
+    {baseIdx : BitVec 32} {k : Nat} (h : FlatInv arr0 arr written (segsUpTo mask baseIdx k))
     (W : Nat) (g : Nat → BitVec 32) (hW : cntAt mask k ≤ W)
     (hg : ∀ j, j < cntAt mask k → (segAt mask baseIdx k)[j]? = some (g j)) :
     FlatInv arr0 (writeN arr (written + preCnt mask k) W g) written
@@ -890,50 +913,49 @@ theorem x2_step (outBase : BitVec 64) (w p c : Nat) (fld : BitVec 64)
 
 /-! ## Lane values written by the two paths -/
 
-private theorem segAt_getElem? (mask : BitVec 64) (baseIdx k j : Nat) (hj : j < cntAt mask k) :
+private theorem segAt_getElem? (mask : BitVec 64) (baseIdx : BitVec 32) (k j : Nat)
+    (hj : j < cntAt mask k) :
     (segAt mask baseIdx k)[j]? =
-      some (BitVec.ofNat 32 (baseIdx + ((bitsOfByte (byteAt mask k))[j]'hj + k * 8))) := by
+      some (baseIdx + BitVec.ofNat 32 ((bitsOfByte (byteAt mask k))[j]'hj + k * 8)) := by
   unfold segAt
   rw [List.getElem?_map, List.getElem?_eq_getElem hj]
   rfl
 
 /-- One fast-path store: byte `k` of `mask` (with at most 4 set bits) looked up in LUT copy `c`
-    and offset by `off`, where `8 * c + off = baseIdx + 8 * k`. -/
+    and offset by `off`, where `BitVec.ofNat 32 (8 * c) + off = baseIdx + BitVec.ofNat 32 (k * 8)`. -/
 theorem FlatInv.fast_step {arr0 arr : Nat → BitVec 32} {written : Nat} {mask : BitVec 64}
-    {baseIdx k : Nat} {c off idx : Nat}
+    {baseIdx off : BitVec 32} {k c idx : Nat}
     (h : FlatInv arr0 arr written (segsUpTo mask baseIdx k))
     (hle : cntAt mask k ≤ 4) (hc : c < 4)
     (hidx : idx = c * 1024 + (byteAt mask k).toNat * 4)
-    (hoff : 8 * c + off = baseIdx + k * 8) :
+    (hoff : BitVec.ofNat 32 (8 * c) + off = baseIdx + BitVec.ofNat 32 (k * 8)) :
     FlatInv arr0
       (writeN arr (written + preCnt mask k) 4
-        (laneOf (add4s (lane4 stage1LutWord idx)
-          (splat32 (BitVec.ofNat 32 off)))))
+        (laneOf (add4s (lane4 stage1LutWord idx) (splat32 off))))
       written (segsUpTo mask baseIdx (k + 1)) := by
   subst hidx
   refine h.step 4 _ hle fun j hj => ?_
   have hj4 : j < 4 := by omega
   rw [segAt_getElem? mask baseIdx k j hj, laneOf_add4s _ _ _ hj4, laneOf_lane4 _ _ _ hj4,
     laneOf_splat32 _ _ hj4,
-    stage1LutWord_fast_eq ⟨c, hc⟩ (byteAt mask k) ⟨j, hj4⟩ hj, ← BitVec.ofNat_add]
-  congr 2
-  show baseIdx + ((bitsOfByte (byteAt mask k))[j] + k * 8) =
-    (bitsOfByte (byteAt mask k))[j] + 8 * c + off
-  omega
+    stage1LutWord_fast_eq ⟨c, hc⟩ (byteAt mask k) ⟨j, hj4⟩ hj]
+  congr 1
+  rw [BitVec.ofNat_add, BitVec.ofNat_add, BitVec.add_assoc, hoff,
+    ← BitVec.add_assoc, BitVec.add_comm baseIdx, BitVec.add_assoc]
 
 /-- One dense-path store pair: byte `k` of `mask` looked up in the dense LUT and offset by
-    `off = baseIdx + 8 * k`. -/
+    `off = baseIdx + BitVec.ofNat 32 (k * 8)`. -/
 theorem FlatInv.dense_step {arr0 arr : Nat → BitVec 32} {written : Nat} {mask : BitVec 64}
-    {baseIdx k : Nat} {off : Nat}
+    {baseIdx off : BitVec 32} {k : Nat}
     (h : FlatInv arr0 arr written (segsUpTo mask baseIdx k))
-    (hoff : off = baseIdx + k * 8) :
+    (hoff : off = baseIdx + BitVec.ofNat 32 (k * 8)) :
     FlatInv arr0
       (writeN (writeN arr (written + preCnt mask k) 4
           (laneOf (add4s (lane4 stage1LutWord (4096 + (byteAt mask k).toNat * 8))
-            (splat32 (BitVec.ofNat 32 off)))))
+            (splat32 off))))
         (written + preCnt mask k + 4) 4
         (laneOf (add4s (lane4 stage1LutWord (4096 + (byteAt mask k).toNat * 8 + 4))
-          (splat32 (BitVec.ofNat 32 off)))))
+          (splat32 off))))
       written (segsUpTo mask baseIdx (k + 1)) := by
   rw [writeN_4_4]
   refine h.step 8 _ (cntAt_le_8 mask k) fun j hj => ?_
@@ -942,40 +964,73 @@ theorem FlatInv.dense_step {arr0 arr : Nat → BitVec 32} {written : Nat} {mask 
   have hlut := stage1LutWord_dense_eq (byteAt mask k) ⟨j, hj8⟩ hj
   by_cases hj4 : j < 4
   · simp only [hj4, ↓reduceIte]
-    rw [laneOf_add4s _ _ _ hj4, laneOf_lane4 _ _ _ hj4, laneOf_splat32 _ _ hj4, hlut,
-      ← BitVec.ofNat_add]
-    congr 2
-    show baseIdx + ((bitsOfByte (byteAt mask k))[j] + k * 8) =
-      (bitsOfByte (byteAt mask k))[j] + off
-    omega
+    rw [laneOf_add4s _ _ _ hj4, laneOf_lane4 _ _ _ hj4, laneOf_splat32 _ _ hj4, hlut]
+    congr 1
+    rw [hoff, BitVec.ofNat_add, ← BitVec.add_assoc, BitVec.add_comm baseIdx, BitVec.add_assoc]
   · have hj4' : j - 4 < 4 := by omega
     have hidx : 4096 + (byteAt mask k).toNat * 8 + 4 + (j - 4) =
         4096 + (byteAt mask k).toNat * 8 + j := by omega
     simp only [hj4, ↓reduceIte]
-    rw [laneOf_add4s _ _ _ hj4', laneOf_lane4 _ _ _ hj4', laneOf_splat32 _ _ hj4', hidx, hlut,
-      ← BitVec.ofNat_add]
-    congr 2
-    show baseIdx + ((bitsOfByte (byteAt mask k))[j] + k * 8) =
-      (bitsOfByte (byteAt mask k))[j] + off
-    omega
+    rw [laneOf_add4s _ _ _ hj4', laneOf_lane4 _ _ _ hj4', laneOf_splat32 _ _ hj4', hidx, hlut]
+    congr 1
+    rw [hoff, BitVec.ofNat_add, ← BitVec.add_assoc, BitVec.add_comm baseIdx, BitVec.add_assoc]
 
 /-- Reading off the final postcondition from the invariant after all 8 bytes. -/
 theorem FlatInv.final {arr0 arr : Nat → BitVec 32} {written : Nat} {mask : BitVec 64}
-    {baseIdx : Nat} (h : FlatInv arr0 arr written (segsUpTo mask baseIdx 8)) :
+    {baseIdx : BitVec 32} (h : FlatInv arr0 arr written (segsUpTo mask baseIdx 8)) :
     (∀ i, i < written → arr i = arr0 i) ∧
     (∀ j (hj : j < (bitsOfU64 mask).length),
-      arr (written + j) = BitVec.ofNat 32 (baseIdx + (bitsOfU64 mask)[j])) := by
+      arr (written + j) = baseIdx + BitVec.ofNat 32 ((bitsOfU64 mask)[j])) := by
   refine ⟨h.1, fun j hj => ?_⟩
   have h2 := h.2 j (by rw [segsUpTo_length, ← bitsOfU64_length]; exact hj)
   rw [segsUpTo_eight, List.getElem?_map, List.getElem?_eq_getElem hj] at h2
   exact (Option.some.inj h2).symm
 
-/-! ## Registers preserved by Stage 1B -/
+private theorem bv32_fast_lo (baseIdx : BitVec 32) (c : Nat) :
+    BitVec.ofNat 32 (8 * c) + baseIdx = baseIdx + BitVec.ofNat 32 (c * 8) := by
+  rw [BitVec.add_comm, Nat.mul_comm]
 
-/-- Stage 1B leaves `x0, x1, x18..x30`, `sp`, `v8..v15` and `v24..v31` unchanged. -/
+private theorem bv32_fast_hi (baseIdx : BitVec 32) (c : Nat) :
+    BitVec.ofNat 32 (8 * c) + (baseIdx + 32#32) = baseIdx + BitVec.ofNat 32 ((c + 4) * 8) := by
+  rw [← BitVec.add_assoc, BitVec.add_comm (BitVec.ofNat 32 (8 * c)) baseIdx, BitVec.add_assoc]
+  congr 1
+  show BitVec.ofNat 32 (8 * c) + BitVec.ofNat 32 32 = BitVec.ofNat 32 ((c + 4) * 8)
+  rw [← BitVec.ofNat_add]
+  congr 1; omega
+
+/-- Scalar 9-op SWAR per-byte popcount agrees with `popcntWord`. -/
+theorem swarBytePopcnt_eq_popcntWord (mask : BitVec 64) :
+    swarBytePopcnt mask = popcntWord mask :=
+  swarBytePopcnt_eq_packBytes8 mask
+
+private theorem swar_popcnt_eq_popcntWord (mask : BitVec 64) :
+    ((mask - (mask >>> 1 &&& 0x5555555555555555#64) &&& 0x3333333333333333#64) +
+      ((mask - (mask >>> 1 &&& 0x5555555555555555#64)) >>> 2 &&& 0x3333333333333333#64) +
+      ((mask - (mask >>> 1 &&& 0x5555555555555555#64) &&& 0x3333333333333333#64) +
+      ((mask - (mask >>> 1 &&& 0x5555555555555555#64)) >>> 2 &&& 0x3333333333333333#64)) >>> 4 &&&
+      0x0f0f0f0f0f0f0f0f#64) = popcntWord mask :=
+  swarBytePopcnt_eq_popcntWord mask
+
+private theorem trunc64_zext128 (x : BitVec 64) :
+    BitVec.truncate 64 (BitVec.zeroExtend 128 x) = x := by
+  bv_decide
+
+private theorem cnt8_le8 (m : BitVec 8) : cnt8 m ≤ 8#8 := by
+  rw [BitVec.le_def, cnt8_toNat]; exact bytePopcnt_le_8 m
+
+private theorem le4_of_cnt8 (m : BitVec 8) (h : cnt8 m ≤ 4#8) : bytePopcnt m ≤ 4 := by
+  have := BitVec.le_def.mp h
+  rw [cnt8_toNat] at this
+  exact this
+
+/-! ## Registers preserved by each Stage 1B flatten site -/
+
+/-- `nobs_flatten` and `bs_flatten` leave `x0, x1, x16, x18..x30`, `sp`, `v8..v15`, and
+    `v24..v31` unchanged. -/
 def Stage1BPreserved (s sf : State) : Prop :=
   sf.readReg64 (.gpr 0#5) = s.readReg64 (.gpr 0#5) ∧
   sf.readReg64 (.gpr 1#5) = s.readReg64 (.gpr 1#5) ∧
+  sf.readReg64 (.gpr 16#5) = s.readReg64 (.gpr 16#5) ∧
   sf.readReg64 (.gpr 18#5) = s.readReg64 (.gpr 18#5) ∧
   sf.readReg64 (.gpr 19#5) = s.readReg64 (.gpr 19#5) ∧
   sf.readReg64 (.gpr 20#5) = s.readReg64 (.gpr 20#5) ∧
@@ -1009,9 +1064,65 @@ def Stage1BPreserved (s sf : State) : Prop :=
 
 theorem Stage1BPreserved.trans {s sm sf : State} (h1 : Stage1BPreserved s sm)
     (h2 : Stage1BPreserved sm sf) : Stage1BPreserved s sf := by
-  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31⟩ := h1
-  obtain ⟨b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31⟩ := h2
-  exact ⟨b0.trans a0, b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8, b9.trans a9, b10.trans a10, b11.trans a11, b12.trans a12, b13.trans a13, b14.trans a14, b15.trans a15, b16.trans a16, b17.trans a17, b18.trans a18, b19.trans a19, b20.trans a20, b21.trans a21, b22.trans a22, b23.trans a23, b24.trans a24, b25.trans a25, b26.trans a26, b27.trans a27, b28.trans a28, b29.trans a29, b30.trans a30, b31.trans a31⟩
+  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32⟩ := h1
+  obtain ⟨b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30, b31, b32⟩ := h2
+  exact ⟨b0.trans a0, b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8, b9.trans a9, b10.trans a10, b11.trans a11, b12.trans a12, b13.trans a13, b14.trans a14, b15.trans a15, b16.trans a16, b17.trans a17, b18.trans a18, b19.trans a19, b20.trans a20, b21.trans a21, b22.trans a22, b23.trans a23, b24.trans a24, b25.trans a25, b26.trans a26, b27.trans a27, b28.trans a28, b29.trans a29, b30.trans a30, b31.trans a31, b32.trans a32⟩
+
+/-- `utf8_flatten_gt8` leaves `x0, x1, x16, x18..x30`, `sp`, `v8..v13`, and `v24..v31` unchanged
+    (`v14`/`v15` are materialized from `w26`). -/
+def Utf8FlattenPreserved (s sf : State) : Prop :=
+  sf.readReg64 (.gpr 0#5) = s.readReg64 (.gpr 0#5) ∧
+  sf.readReg64 (.gpr 1#5) = s.readReg64 (.gpr 1#5) ∧
+  sf.readReg64 (.gpr 16#5) = s.readReg64 (.gpr 16#5) ∧
+  sf.readReg64 (.gpr 18#5) = s.readReg64 (.gpr 18#5) ∧
+  sf.readReg64 (.gpr 19#5) = s.readReg64 (.gpr 19#5) ∧
+  sf.readReg64 (.gpr 20#5) = s.readReg64 (.gpr 20#5) ∧
+  sf.readReg64 (.gpr 21#5) = s.readReg64 (.gpr 21#5) ∧
+  sf.readReg64 (.gpr 22#5) = s.readReg64 (.gpr 22#5) ∧
+  sf.readReg64 (.gpr 23#5) = s.readReg64 (.gpr 23#5) ∧
+  sf.readReg64 (.gpr 24#5) = s.readReg64 (.gpr 24#5) ∧
+  sf.readReg64 (.gpr 25#5) = s.readReg64 (.gpr 25#5) ∧
+  sf.readReg64 (.gpr 26#5) = s.readReg64 (.gpr 26#5) ∧
+  sf.readReg64 (.gpr 27#5) = s.readReg64 (.gpr 27#5) ∧
+  sf.readReg64 (.gpr 28#5) = s.readReg64 (.gpr 28#5) ∧
+  sf.readReg64 (.gpr 29#5) = s.readReg64 (.gpr 29#5) ∧
+  sf.readReg64 (.gpr 30#5) = s.readReg64 (.gpr 30#5) ∧
+  sf.readReg64 .sp = s.readReg64 .sp ∧
+  sf.readVReg128 8#5 = s.readVReg128 8#5 ∧
+  sf.readVReg128 9#5 = s.readVReg128 9#5 ∧
+  sf.readVReg128 10#5 = s.readVReg128 10#5 ∧
+  sf.readVReg128 11#5 = s.readVReg128 11#5 ∧
+  sf.readVReg128 12#5 = s.readVReg128 12#5 ∧
+  sf.readVReg128 13#5 = s.readVReg128 13#5 ∧
+  sf.readVReg128 24#5 = s.readVReg128 24#5 ∧
+  sf.readVReg128 25#5 = s.readVReg128 25#5 ∧
+  sf.readVReg128 26#5 = s.readVReg128 26#5 ∧
+  sf.readVReg128 27#5 = s.readVReg128 27#5 ∧
+  sf.readVReg128 28#5 = s.readVReg128 28#5 ∧
+  sf.readVReg128 29#5 = s.readVReg128 29#5 ∧
+  sf.readVReg128 30#5 = s.readVReg128 30#5 ∧
+  sf.readVReg128 31#5 = s.readVReg128 31#5
+
+theorem Utf8FlattenPreserved.trans {s sm sf : State} (h1 : Utf8FlattenPreserved s sm)
+    (h2 : Utf8FlattenPreserved sm sf) : Utf8FlattenPreserved s sf := by
+  obtain ⟨a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30⟩ := h1
+  obtain ⟨b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23, b24, b25, b26, b27, b28, b29, b30⟩ := h2
+  exact ⟨b0.trans a0, b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8, b9.trans a9, b10.trans a10, b11.trans a11, b12.trans a12, b13.trans a13, b14.trans a14, b15.trans a15, b16.trans a16, b17.trans a17, b18.trans a18, b19.trans a19, b20.trans a20, b21.trans a21, b22.trans a22, b23.trans a23, b24.trans a24, b25.trans a25, b26.trans a26, b27.trans a27, b28.trans a28, b29.trans a29, b30.trans a30⟩
+
+/-- `drain_dense` leaves `x14, x16, x18, x19, x22, x24, x28`, `sp`, `v12..v15` unchanged. -/
+def DrainPreserved (s sf : State) : Prop :=
+  sf.readReg64 (.gpr 14#5) = s.readReg64 (.gpr 14#5) ∧
+  sf.readReg64 (.gpr 16#5) = s.readReg64 (.gpr 16#5) ∧
+  sf.readReg64 (.gpr 18#5) = s.readReg64 (.gpr 18#5) ∧
+  sf.readReg64 (.gpr 19#5) = s.readReg64 (.gpr 19#5) ∧
+  sf.readReg64 (.gpr 22#5) = s.readReg64 (.gpr 22#5) ∧
+  sf.readReg64 (.gpr 24#5) = s.readReg64 (.gpr 24#5) ∧
+  sf.readReg64 (.gpr 28#5) = s.readReg64 (.gpr 28#5) ∧
+  sf.readReg64 .sp = s.readReg64 .sp ∧
+  sf.readVReg128 12#5 = s.readVReg128 12#5 ∧
+  sf.readVReg128 13#5 = s.readVReg128 13#5 ∧
+  sf.readVReg128 14#5 = s.readVReg128 14#5 ∧
+  sf.readVReg128 15#5 = s.readVReg128 15#5
 
 theorem x2_step0 (outBase : BitVec 64) (w c : Nat) :
     outBase + BitVec.ofNat 64 (4 * w) + BitVec.ofNat 64 c <<< 2 =
@@ -1034,35 +1145,48 @@ private theorem and4_of {A B C D : Prop} (h : A ∧ B) (c : C) (d : D) : A ∧ B
 
 /-! ## Stage 1B specifications -/
 
-/-- Common postcondition of Stage 1B at `.Lflatten_done`: the LUT is unchanged, the output buffer
-    holds `baseIdx + b` for every set bit `b` of `mask` (ascending) starting at word `written`,
-    earlier words are untouched, `x2` points just past the new words, and the registers listed
-    in `Stage1BPreserved` are unchanged. -/
-def FlattenPost (s : State) (lutBase outBase mask : BitVec 64) (baseIdx written cap : Nat)
-    (arr : Nat → BitVec 32) : State → SepProp → Prop :=
+/-- Common postcondition of all 4 Stage 1B flatten sites: the LUT is unchanged, the output buffer
+    holds `baseIdx + BitVec.ofNat 32 b` for every set bit `b` of `mask` (ascending) starting at
+    word `written`, earlier words are untouched, `x2` points just past the new words, and
+    `pres s sf` holds. -/
+def FlattenPost (pres : State → State → Prop) (s : State) (lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) :
+    State → SepProp → Prop :=
   fun sf Pf => ∃ arr' : Nat → BitVec 32,
     Pf = (stage1LutMem lutBase ∗ u32Buf outBase cap arr') ∧
     (∀ i, i < written → arr' i = arr i) ∧
     (∀ j (hj : j < (bitsOfU64 mask).length),
-      arr' (written + j) = BitVec.ofNat 32 (baseIdx + (bitsOfU64 mask)[j])) ∧
+      arr' (written + j) = baseIdx + BitVec.ofNat 32 ((bitsOfU64 mask)[j])) ∧
     sf.readReg64 (.gpr 2#5) =
       outBase + BitVec.ofNat 64 (4 * (written + (bitsOfU64 mask).length)) ∧
-    Stage1BPreserved s sf
+    pres s sf
 
-/-- Dense path (`base + Stage1Labels.flatten_dense` to `base + Stage1Labels.flatten_done`):
+theorem FlattenPost.rebase {pres : State → State → Prop}
+    (htrans : ∀ {a b c}, pres a b → pres b c → pres a c)
+    {s s' : State} {lutBase outBase mask : BitVec 64}
+    {baseIdx : BitVec 32} {written cap : Nat} {arr : Nat → BitVec 32} (h : pres s s')
+    {sf : State} {Pf : SepProp}
+    (hp : FlattenPost pres s' lutBase outBase mask baseIdx written cap arr sf Pf) :
+    FlattenPost pres s lutBase outBase mask baseIdx written cap arr sf Pf := by
+  obtain ⟨arr', h1, h2, h3, h4, h5⟩ := hp
+  exact ⟨arr', h1, h2, h3, h4, htrans h h5⟩
+
+/- BEGIN GENERATED FLATTEN SPECS -/
+
+/-- Dense path (`base + Stage1Labels.nobs_flatten_dense` to `base + Stage1Labels.nobs_flatten_done`):
     the interleaved 8 KB LUT, correct for every `mask`. -/
-theorem stage1_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
-    (baseIdx written cap : Nat) (arr : Nat → BitVec 32) (s : State)
-    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.flatten_dense)
+theorem nobs_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.nobs_flatten_dense)
     (hx10 : s.readReg64 (.gpr 10#5) = mask)
     (hx11 : s.readReg64 (.gpr 11#5) = popcntWord mask)
     (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
     (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
-    (hv14 : s.readVReg128 14#5 = splat32 (BitVec.ofNat 32 baseIdx))
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
     (hx28 : s.readReg64 (.gpr 28#5) = lutBase) :
-    SepWP (stage1WordsProgram base) (base + Stage1Labels.flatten_done) s
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.nobs_flatten_done) s
       (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
-      (FlattenPost s lutBase outBase mask baseIdx written cap arr) := by
+      (FlattenPost Stage1BPreserved s lutBase outBase mask baseIdx written cap arr) := by
   have hlen := bitsOfU64_length mask
   obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
   obtain ⟨hp0, hp1, hp2, hp3, hp4, hp5, hp6, hp7⟩ := popcnt_fields mask
@@ -1100,7 +1224,15 @@ theorem stage1_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
       BitVec.ofNat 64 (cntAt mask 7) <<< 2 =
       outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 8)) :=
     x2_step outBase written (preCnt mask 7) (cntAt mask 7) _ rfl
+  have hf_420 := stage1_fetch base stage1_decode_0x420
+  have hf_42c := stage1_fetch base stage1_decode_0x42c
+  have hf_430 := stage1_fetch base stage1_decode_0x430
+  have hf_444 := stage1_fetch base stage1_decode_0x444
+  have hf_448 := stage1_fetch base stage1_decode_0x448
+  have hf_450 := stage1_fetch base stage1_decode_0x450
+  have hf_454 := stage1_fetch base stage1_decode_0x454
   have hf_468 := stage1_fetch base stage1_decode_0x468
+  have hf_46c := stage1_fetch base stage1_decode_0x46c
   have hf_474 := stage1_fetch base stage1_decode_0x474
   have hf_478 := stage1_fetch base stage1_decode_0x478
   have hf_48c := stage1_fetch base stage1_decode_0x48c
@@ -1125,128 +1257,121 @@ theorem stage1_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
   have hf_52c := stage1_fetch base stage1_decode_0x52c
   have hf_540 := stage1_fetch base stage1_decode_0x540
   have hf_544 := stage1_fetch base stage1_decode_0x544
-  have hf_54c := stage1_fetch base stage1_decode_0x54c
-  have hf_550 := stage1_fetch base stage1_decode_0x550
-  have hf_564 := stage1_fetch base stage1_decode_0x564
-  have hf_568 := stage1_fetch base stage1_decode_0x568
-  have hf_570 := stage1_fetch base stage1_decode_0x570
-  have hf_574 := stage1_fetch base stage1_decode_0x574
-  have hf_588 := stage1_fetch base stage1_decode_0x588
-  have hf_58c := stage1_fetch base stage1_decode_0x58c
-  have hf_590 := stage1_fetch base stage1_decode_0x590
+  have hf_548 := stage1_fetch base stage1_decode_0x548
   wp_sym_steps 1
-  refine step_mov16b (pc' := base + 0x470#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x46c) (by wp_norm_lhs) (by pc4) ?_
-  refine step_movi4s_8 (pc' := base + 0x474#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x470) (by pc4) ?_
+  refine step_mov16b (pc' := base + 0x428#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x424) (by wp_norm_lhs) (by pc4) ?_
+  refine step_movi4s_8 (pc' := base + 0x42c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x428) (by pc4) ?_
   -- byte 0
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x480#64) (m := mask &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x47c)
+  refine step_lut_ldp (pc' := base + 0x438#64) (m := mask &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x434)
     (by wp_norm_lhs) hm0 (byteAt mask 0).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x484#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x480) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x488#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x484) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x48c#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x488)
+  refine step_add4s (pc' := base + 0x43c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x438) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x440#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x43c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x444#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x440)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem0
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x498#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x494) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x450#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x44c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 1
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x4a4#64) (m := mask >>> 8 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4a0)
+  refine step_lut_ldp (pc' := base + 0x45c#64) (m := mask >>> 8 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x458)
     (by wp_norm_lhs) hm1 (byteAt mask 1).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x4a8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4a4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x4ac#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4a8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x4b0#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4ac)
+  refine step_add4s (pc' := base + 0x460#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x45c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x464#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x460) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x468#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x464)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem1
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x4bc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4b8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x474#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x470) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 2
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x4c8#64) (m := mask >>> 16 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4c4)
+  refine step_lut_ldp (pc' := base + 0x480#64) (m := mask >>> 16 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x47c)
     (by wp_norm_lhs) hm2 (byteAt mask 2).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x4cc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4c8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x4d0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4cc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x4d4#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4d0)
+  refine step_add4s (pc' := base + 0x484#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x480) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x488#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x484) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x48c#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x488)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem2
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x4e0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4dc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x498#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x494) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 3
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x4ec#64) (m := mask >>> 24 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4e8)
+  refine step_lut_ldp (pc' := base + 0x4a4#64) (m := mask >>> 24 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4a0)
     (by wp_norm_lhs) hm3 (byteAt mask 3).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x4f0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4ec) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x4f4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4f0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x4f8#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4f4)
+  refine step_add4s (pc' := base + 0x4a8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4a4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x4ac#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4a8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x4b0#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4ac)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem3
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x504#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x500) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x4bc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4b8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 4
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x510#64) (m := mask >>> 32 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x50c)
+  refine step_lut_ldp (pc' := base + 0x4c8#64) (m := mask >>> 32 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4c4)
     (by wp_norm_lhs) hm4 (byteAt mask 4).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x514#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x510) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x518#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x514) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x51c#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x518)
+  refine step_add4s (pc' := base + 0x4cc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4c8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x4d0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4cc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x4d4#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4d0)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem4
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x528#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x524) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x4e0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4dc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 5
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x534#64) (m := mask >>> 40 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x530)
+  refine step_lut_ldp (pc' := base + 0x4ec#64) (m := mask >>> 40 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4e8)
     (by wp_norm_lhs) hm5 (byteAt mask 5).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x538#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x534) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x53c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x538) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x540#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x53c)
+  refine step_add4s (pc' := base + 0x4f0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4ec) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x4f4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4f0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x4f8#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x4f4)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem5
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x54c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x548) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x504#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x500) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 6
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x558#64) (m := mask >>> 48 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x554)
+  refine step_lut_ldp (pc' := base + 0x510#64) (m := mask >>> 48 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x50c)
     (by wp_norm_lhs) hm6 (byteAt mask 6).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x55c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x558) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x560#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x55c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x564#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x560)
+  refine step_add4s (pc' := base + 0x514#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x510) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x518#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x514) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x51c#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x518)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem6
   wp_sym_steps 2
-  refine step_add4s (pc' := base + 0x570#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x56c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x528#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x524) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   -- byte 7
   wp_sym_steps 2
-  refine step_lut_ldp (pc' := base + 0x57c#64) (m := mask >>> 56) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x578)
+  refine step_lut_ldp (pc' := base + 0x534#64) (m := mask >>> 56) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x530)
     (by wp_norm_lhs) hm7 (byteAt mask 7).isLt (by pc4) ?_
-  refine step_add4s (pc' := base + 0x580#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x57c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x584#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x580) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_out_stp (pc' := base + 0x588#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x584)
+  refine step_add4s (pc' := base + 0x538#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x534) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x53c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x538) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x540#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x53c)
     (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
     (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem7
   wp_sym_steps 3
   refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
   refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
-  · simp only [add4s_splat32, ofNat32_add8]
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
-    refine FlatInv.dense_step ?_ (by omega)
+  · simp only [add4s_splat32, BitVec.add_assoc]
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ (BitVec.add_zero _).symm
     exact FlatInv.init arr written
   · rw [hlen]; wp_norm_lhs
   · unfold Stage1BPreserved
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
@@ -1279,28 +1404,28 @@ theorem stage1_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
-
-/-- Fast path (`base + Stage1Labels.flatten_fast` to `base + Stage1Labels.flatten_done`):
+/-- Fast path (`base + Stage1Labels.nobs_flatten_fast` to `base + Stage1Labels.nobs_flatten_done`):
     SWAR `MUL` prefix sums and the 4-copy LUT, correct when every byte of `mask` has at most
     4 set bits. -/
-theorem stage1_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
-    (baseIdx written cap : Nat) (arr : Nat → BitVec 32) (s : State)
-    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.flatten_fast)
+theorem nobs_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.nobs_flatten_fast)
     (hle : ∀ k : Fin 8, bytePopcnt (getByte8 mask k) ≤ 4)
     (hx10 : s.readReg64 (.gpr 10#5) = mask)
     (hx11 : s.readReg64 (.gpr 11#5) = popcntWord mask)
     (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
     (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
-    (hv14 : s.readVReg128 14#5 = splat32 (BitVec.ofNat 32 baseIdx))
-    (hv15 : s.readVReg128 15#5 = splat32 (BitVec.ofNat 32 (baseIdx + 32)))
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hv15 : s.readVReg128 15#5 = splat32 (baseIdx + 32#32))
     (hx28 : s.readReg64 (.gpr 28#5) = lutBase)
     (hx27 : s.readReg64 (.gpr 27#5) = lutBase + 4096#64)
     (hx30 : s.readReg64 (.gpr 30#5) = lutBase + 8192#64)
     (hx20 : s.readReg64 (.gpr 20#5) = lutBase + 12288#64)
-    (hx29 : s.readReg64 (.gpr 29#5) = 0x0101010101010101#64) :
-    SepWP (stage1WordsProgram base) (base + Stage1Labels.flatten_done) s
+    (hx29 : s.readReg64 (.gpr 29#5) = 0x0101010101010101#64)
+    :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.nobs_flatten_done) s
       (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
-      (FlattenPost s lutBase outBase mask baseIdx written cap arr) := by
+      (FlattenPost Stage1BPreserved s lutBase outBase mask baseIdx written cap arr) := by
   have hle' : ∀ k, k < 8 → cntAt mask k ≤ 4 := fun k hk => hle ⟨k, hk⟩
   have hlen := bitsOfU64_length mask
   obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
@@ -1319,20 +1444,15 @@ theorem stage1_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
   have e6 := x2_step0 outBase written (preCnt mask 6)
   have e7 := x2_step0 outBase written (preCnt mask 7)
   have e8 := x2_step0 outBase written (preCnt mask 8)
-  have hf_2f4 := stage1_fetch base stage1_decode_0x2f4
-  have hf_2f8 := stage1_fetch base stage1_decode_0x2f8
-  have hf_2fc := stage1_fetch base stage1_decode_0x2fc
-  have hf_300 := stage1_fetch base stage1_decode_0x300
-  have hf_304 := stage1_fetch base stage1_decode_0x304
   have hf_308 := stage1_fetch base stage1_decode_0x308
   have hf_30c := stage1_fetch base stage1_decode_0x30c
   have hf_310 := stage1_fetch base stage1_decode_0x310
   have hf_314 := stage1_fetch base stage1_decode_0x314
-  have hf_358 := stage1_fetch base stage1_decode_0x358
-  have hf_35c := stage1_fetch base stage1_decode_0x35c
-  have hf_360 := stage1_fetch base stage1_decode_0x360
-  have hf_364 := stage1_fetch base stage1_decode_0x364
-  have hf_368 := stage1_fetch base stage1_decode_0x368
+  have hf_318 := stage1_fetch base stage1_decode_0x318
+  have hf_31c := stage1_fetch base stage1_decode_0x31c
+  have hf_320 := stage1_fetch base stage1_decode_0x320
+  have hf_324 := stage1_fetch base stage1_decode_0x324
+  have hf_328 := stage1_fetch base stage1_decode_0x328
   have hf_36c := stage1_fetch base stage1_decode_0x36c
   have hf_370 := stage1_fetch base stage1_decode_0x370
   have hf_374 := stage1_fetch base stage1_decode_0x374
@@ -1343,72 +1463,78 @@ theorem stage1_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
   have hf_388 := stage1_fetch base stage1_decode_0x388
   have hf_38c := stage1_fetch base stage1_decode_0x38c
   have hf_390 := stage1_fetch base stage1_decode_0x390
-  have hf_3b4 := stage1_fetch base stage1_decode_0x3b4
+  have hf_394 := stage1_fetch base stage1_decode_0x394
+  have hf_398 := stage1_fetch base stage1_decode_0x398
+  have hf_39c := stage1_fetch base stage1_decode_0x39c
+  have hf_3a0 := stage1_fetch base stage1_decode_0x3a0
+  have hf_3a4 := stage1_fetch base stage1_decode_0x3a4
+  have hf_3c8 := stage1_fetch base stage1_decode_0x3c8
   wp_sym_steps 9
-  refine step_lut_ldr (pc' := base + 0x31c#64) (m := mask &&& 255#64) (idx := (byteAt mask 0).toNat * 4) 0
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x318) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm0 (byteAt mask 0).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x320#64) (m := mask >>> 8 &&& 255#64) (idx := 1024 + (byteAt mask 1).toNat * 4) 1
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x31c) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm1 (byteAt mask 1).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x324#64) (m := mask >>> 16 &&& 255#64) (idx := 2048 + (byteAt mask 2).toNat * 4) 2
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x320) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm2 (byteAt mask 2).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x328#64) (m := mask >>> 24 &&& 255#64) (idx := 3072 + (byteAt mask 3).toNat * 4) 3
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x324) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm3 (byteAt mask 3).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x32c#64) (m := mask >>> 32 &&& 255#64) (idx := (byteAt mask 4).toNat * 4) 0
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x328) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm4 (byteAt mask 4).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x330#64) (m := mask >>> 40 &&& 255#64) (idx := 1024 + (byteAt mask 5).toNat * 4) 1
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x32c) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm5 (byteAt mask 5).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x334#64) (m := mask >>> 48 &&& 255#64) (idx := 2048 + (byteAt mask 6).toNat * 4) 2
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x330) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm6 (byteAt mask 6).isLt (by omega) (by pc4) ?_
-  refine step_lut_ldr (pc' := base + 0x338#64) (m := mask >>> 56) (idx := 3072 + (byteAt mask 7).toNat * 4) 3
-    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x334) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm7 (byteAt mask 7).isLt (by omega) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x33c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x338) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x340#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x33c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x344#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x340) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x348#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x344) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
-  refine step_add4s (pc' := base + 0x34c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x348) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x330#64) (m := mask &&& 255#64) (idx := (byteAt mask 0).toNat * 4) 0
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x32c) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm0 (byteAt mask 0).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x334#64) (m := mask >>> 8 &&& 255#64) (idx := 1024 + (byteAt mask 1).toNat * 4) 1
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x330) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm1 (byteAt mask 1).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x338#64) (m := mask >>> 16 &&& 255#64) (idx := 2048 + (byteAt mask 2).toNat * 4) 2
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x334) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm2 (byteAt mask 2).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x33c#64) (m := mask >>> 24 &&& 255#64) (idx := 3072 + (byteAt mask 3).toNat * 4) 3
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x338) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm3 (byteAt mask 3).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x340#64) (m := mask >>> 32 &&& 255#64) (idx := (byteAt mask 4).toNat * 4) 0
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x33c) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm4 (byteAt mask 4).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x344#64) (m := mask >>> 40 &&& 255#64) (idx := 1024 + (byteAt mask 5).toNat * 4) 1
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x340) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm5 (byteAt mask 5).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x348#64) (m := mask >>> 48 &&& 255#64) (idx := 2048 + (byteAt mask 6).toNat * 4) 2
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x344) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm6 (byteAt mask 6).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x34c#64) (m := mask >>> 56) (idx := 3072 + (byteAt mask 7).toNat * 4) 3
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x348) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm7 (byteAt mask 7).isLt (by omega) (by pc4) ?_
   refine step_add4s (pc' := base + 0x350#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x34c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   refine step_add4s (pc' := base + 0x354#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x350) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   refine step_add4s (pc' := base + 0x358#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x354) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x35c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x358) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x360#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x35c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x364#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x360) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x368#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x364) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x36c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x368) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
   wp_sym_steps 15
-  refine step_out_str (pc' := base + 0x398#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x394)
+  refine step_out_str (pc' := base + 0x3ac#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3a8)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem0
-  refine step_out_str (pc' := base + 0x39c#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x398)
+  refine step_out_str (pc' := base + 0x3b0#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3ac)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem1
-  refine step_out_str (pc' := base + 0x3a0#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x39c)
+  refine step_out_str (pc' := base + 0x3b4#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3b0)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem2
-  refine step_out_str (pc' := base + 0x3a4#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3a0)
+  refine step_out_str (pc' := base + 0x3b8#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3b4)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem3
-  refine step_out_str (pc' := base + 0x3a8#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3a4)
+  refine step_out_str (pc' := base + 0x3bc#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3b8)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem4
-  refine step_out_str (pc' := base + 0x3ac#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3a8)
+  refine step_out_str (pc' := base + 0x3c0#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3bc)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem5
-  refine step_out_str (pc' := base + 0x3b0#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3ac)
+  refine step_out_str (pc' := base + 0x3c4#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3c0)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem6
-  refine step_out_str (pc' := base + 0x3b4#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3b0)
+  refine step_out_str (pc' := base + 0x3c8#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x3c4)
     (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
   intro mem7
   wp_sym_steps 1
   refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
   refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
-  · refine FlatInv.fast_step (c := 3) ?_ (hle' 7 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 2) ?_ (hle' 6 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 1) ?_ (hle' 5 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 0) ?_ (hle' 4 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 3) ?_ (hle' 3 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 2) ?_ (hle' 2 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 1) ?_ (hle' 1 (by omega)) (by omega) (by omega) (by omega)
-    refine FlatInv.fast_step (c := 0) ?_ (hle' 0 (by omega)) (by omega) (by omega) (by omega)
+  · refine FlatInv.fast_step (c := 3) ?_ (hle' 7 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 3)
+    refine FlatInv.fast_step (c := 2) ?_ (hle' 6 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 2)
+    refine FlatInv.fast_step (c := 1) ?_ (hle' 5 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 1)
+    refine FlatInv.fast_step (c := 0) ?_ (hle' 4 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 0)
+    refine FlatInv.fast_step (c := 3) ?_ (hle' 3 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 3)
+    refine FlatInv.fast_step (c := 2) ?_ (hle' 2 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 2)
+    refine FlatInv.fast_step (c := 1) ?_ (hle' 1 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 1)
+    refine FlatInv.fast_step (c := 0) ?_ (hle' 0 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 0)
     exact FlatInv.init arr written
   · rw [hlen]; wp_norm_lhs
   · unfold Stage1BPreserved
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
@@ -1441,65 +1567,52 @@ theorem stage1_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
-
-private theorem trunc64_zext128 (x : BitVec 64) :
-    BitVec.truncate 64 (BitVec.zeroExtend 128 x) = x := by
-  bv_decide
-
-theorem FlattenPost.rebase {s s' : State} {lutBase outBase mask : BitVec 64}
-    {baseIdx written cap : Nat} {arr : Nat → BitVec 32} (h : Stage1BPreserved s s')
-    {sf : State} {Pf : SepProp}
-    (hp : FlattenPost s' lutBase outBase mask baseIdx written cap arr sf Pf) :
-    FlattenPost s lutBase outBase mask baseIdx written cap arr sf Pf := by
-  obtain ⟨arr', h1, h2, h3, h4, h5⟩ := hp
-  exact ⟨arr', h1, h2, h3, h4, h.trans h5⟩
-
-private theorem cnt8_le8 (m : BitVec 8) : cnt8 m ≤ 8#8 := by
-  rw [BitVec.le_def, cnt8_toNat]; exact bytePopcnt_le_8 m
-
-private theorem le4_of_cnt8 (m : BitVec 8) (h : cnt8 m ≤ 4#8) : bytePopcnt m ≤ 4 := by
-  have := BitVec.le_def.mp h
-  rw [cnt8_toNat] at this
-  exact this
-
-/-- Full Stage 1B (`base + Stage1Labels.stage1b` to `base + Stage1Labels.flatten_done`):
-    per-byte popcount, SWAR `≤ 4` dispatch, then the fast or the dense flatten path. -/
-theorem stage1_flatten_spec (base lutBase outBase mask : BitVec 64)
-    (baseIdx written cap : Nat) (arr : Nat → BitVec 32) (s : State)
-    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.stage1b)
+/-- Full Stage 1B flatten (`base + 0x2d8#64` to `base + Stage1Labels.nobs_flatten_done`):
+    9-op SWAR per-byte popcount, SWAR `≤ 4` dispatch, then the fast or dense flatten path. -/
+theorem nobs_flatten_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + 0x2d8#64)
     (hx10 : s.readReg64 (.gpr 10#5) = mask)
     (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
     (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
-    (hv14 : s.readVReg128 14#5 = splat32 (BitVec.ofNat 32 baseIdx))
-    (hv15 : s.readVReg128 15#5 = splat32 (BitVec.ofNat 32 (baseIdx + 32)))
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hv15 : s.readVReg128 15#5 = splat32 (baseIdx + 32#32))
     (hx28 : s.readReg64 (.gpr 28#5) = lutBase)
     (hx27 : s.readReg64 (.gpr 27#5) = lutBase + 4096#64)
     (hx30 : s.readReg64 (.gpr 30#5) = lutBase + 8192#64)
     (hx20 : s.readReg64 (.gpr 20#5) = lutBase + 12288#64)
     (hx29 : s.readReg64 (.gpr 29#5) = 0x0101010101010101#64)
     (hx25 : s.readReg64 (.gpr 25#5) = 0x0303030303030303#64) :
-    SepWP (stage1WordsProgram base) (base + Stage1Labels.flatten_done) s
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.nobs_flatten_done) s
       (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
-      (FlattenPost s lutBase outBase mask baseIdx written cap arr) := by
+      (FlattenPost Stage1BPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hf_2d8 := stage1_fetch base stage1_decode_0x2d8
+  have hf_2dc := stage1_fetch base stage1_decode_0x2dc
+  have hf_2e0 := stage1_fetch base stage1_decode_0x2e0
+  have hf_2e4 := stage1_fetch base stage1_decode_0x2e4
   have hf_2e8 := stage1_fetch base stage1_decode_0x2e8
   have hf_2ec := stage1_fetch base stage1_decode_0x2ec
   have hf_2f0 := stage1_fetch base stage1_decode_0x2f0
-  refine step_fmov_d_x (pc' := base + 0x2e0#64) (r := .gpr 10#5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x2dc) rfl (by wp_norm_lhs) (by pc4) ?_
-  refine step_cnt8b (pc' := base + 0x2e4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x2e0) (by wp_norm_lhs) (by pc4) ?_
-  refine step_fmov_x_d (pc' := base + 0x2e8#64) (r := .gpr 11#5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x2e4) rfl (by wp_norm_lhs) (by pc4) ?_
-  simp only [trunc64_zext128]
+  have hf_2f4 := stage1_fetch base stage1_decode_0x2f4
+  have hf_2f8 := stage1_fetch base stage1_decode_0x2f8
+  have hf_2fc := stage1_fetch base stage1_decode_0x2fc
+  have hf_300 := stage1_fetch base stage1_decode_0x300
+  have hf_304 := stage1_fetch base stage1_decode_0x304
+  wp_sym_steps 9
+  rw [swar_popcnt_eq_popcntWord]
   wp_sym_steps 3
   have hsw := swar_le4_check_iff (cnt8 (getByte8 mask 0)) (cnt8 (getByte8 mask 1))
     (cnt8 (getByte8 mask 2)) (cnt8 (getByte8 mask 3)) (cnt8 (getByte8 mask 4))
     (cnt8 (getByte8 mask 5)) (cnt8 (getByte8 mask 6)) (cnt8 (getByte8 mask 7))
     (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _)
   refine SepWP.ite (State.pc_setPC _ _) (fun _ => ?_) (fun hc => ?_)
-  · refine SepWP.mono (stage1_flatten_dense_spec base lutBase outBase mask baseIdx written cap arr _
+  · refine SepWP.mono (nobs_flatten_dense_spec base lutBase outBase mask baseIdx written cap arr _
       (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) hcap (by wp_norm_lhs) (by wp_norm_lhs)) ?_
     intro sf Pf _ _ hp
-    refine FlattenPost.rebase ?_ hp
+    refine FlattenPost.rebase (pres := Stage1BPreserved) (fun h1 h2 => h1.trans h2) ?_ hp
     unfold Stage1BPreserved
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
@@ -1547,12 +1660,13 @@ theorem stage1_flatten_spec (base lutBase outBase mask : BitVec 64)
       | ⟨6, _⟩ => exact le4_of_cnt8 _ h6
       | ⟨7, _⟩ => exact le4_of_cnt8 _ h7
       | ⟨n + 8, h⟩ => omega
-    refine SepWP.mono (stage1_flatten_fast_spec base lutBase outBase mask baseIdx written cap arr _
+    refine SepWP.mono (nobs_flatten_fast_spec base lutBase outBase mask baseIdx written cap arr _
       (by wp_norm_lhs) (by wp_norm_lhs) hle (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) hcap (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)) ?_
     intro sf Pf _ _ hp
-    refine FlattenPost.rebase ?_ hp
+    refine FlattenPost.rebase (pres := Stage1BPreserved) (fun h1 h2 => h1.trans h2) ?_ hp
     unfold Stage1BPreserved
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
@@ -1585,5 +1699,1258 @@ theorem stage1_flatten_spec (base lutBase outBase mask : BitVec 64)
     · wp_norm_lhs
     · wp_norm_lhs
     · wp_norm_lhs
+/-- Dense path (`base + Stage1Labels.bs_flatten_dense` to `base + Stage1Labels.bs_flatten_done`):
+    the interleaved 8 KB LUT, correct for every `mask`. -/
+theorem bs_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.bs_flatten_dense)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx11 : s.readReg64 (.gpr 11#5) = popcntWord mask)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase) :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.bs_flatten_done) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost Stage1BPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hlen := bitsOfU64_length mask
+  obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
+  obtain ⟨hp0, hp1, hp2, hp3, hp4, hp5, hp6, hp7⟩ := popcnt_fields mask
+  have e0 : outBase + BitVec.ofNat 64 (4 * written) =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) := rfl
+  have e1 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) +
+      BitVec.ofNat 64 (cntAt mask 0) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 1)) :=
+    x2_step outBase written (preCnt mask 0) (cntAt mask 0) _ rfl
+  have e2 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 1)) +
+      BitVec.ofNat 64 (cntAt mask 1) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 2)) :=
+    x2_step outBase written (preCnt mask 1) (cntAt mask 1) _ rfl
+  have e3 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 2)) +
+      BitVec.ofNat 64 (cntAt mask 2) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 3)) :=
+    x2_step outBase written (preCnt mask 2) (cntAt mask 2) _ rfl
+  have e4 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 3)) +
+      BitVec.ofNat 64 (cntAt mask 3) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 4)) :=
+    x2_step outBase written (preCnt mask 3) (cntAt mask 3) _ rfl
+  have e5 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 4)) +
+      BitVec.ofNat 64 (cntAt mask 4) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 5)) :=
+    x2_step outBase written (preCnt mask 4) (cntAt mask 4) _ rfl
+  have e6 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 5)) +
+      BitVec.ofNat 64 (cntAt mask 5) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 6)) :=
+    x2_step outBase written (preCnt mask 5) (cntAt mask 5) _ rfl
+  have e7 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 6)) +
+      BitVec.ofNat 64 (cntAt mask 6) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 7)) :=
+    x2_step outBase written (preCnt mask 6) (cntAt mask 6) _ rfl
+  have e8 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 7)) +
+      BitVec.ofNat 64 (cntAt mask 7) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 8)) :=
+    x2_step outBase written (preCnt mask 7) (cntAt mask 7) _ rfl
+  have hf_ef8 := stage1_fetch base stage1_decode_0xef8
+  have hf_f04 := stage1_fetch base stage1_decode_0xf04
+  have hf_f08 := stage1_fetch base stage1_decode_0xf08
+  have hf_f1c := stage1_fetch base stage1_decode_0xf1c
+  have hf_f20 := stage1_fetch base stage1_decode_0xf20
+  have hf_f28 := stage1_fetch base stage1_decode_0xf28
+  have hf_f2c := stage1_fetch base stage1_decode_0xf2c
+  have hf_f40 := stage1_fetch base stage1_decode_0xf40
+  have hf_f44 := stage1_fetch base stage1_decode_0xf44
+  have hf_f4c := stage1_fetch base stage1_decode_0xf4c
+  have hf_f50 := stage1_fetch base stage1_decode_0xf50
+  have hf_f64 := stage1_fetch base stage1_decode_0xf64
+  have hf_f68 := stage1_fetch base stage1_decode_0xf68
+  have hf_f70 := stage1_fetch base stage1_decode_0xf70
+  have hf_f74 := stage1_fetch base stage1_decode_0xf74
+  have hf_f88 := stage1_fetch base stage1_decode_0xf88
+  have hf_f8c := stage1_fetch base stage1_decode_0xf8c
+  have hf_f94 := stage1_fetch base stage1_decode_0xf94
+  have hf_f98 := stage1_fetch base stage1_decode_0xf98
+  have hf_fac := stage1_fetch base stage1_decode_0xfac
+  have hf_fb0 := stage1_fetch base stage1_decode_0xfb0
+  have hf_fb8 := stage1_fetch base stage1_decode_0xfb8
+  have hf_fbc := stage1_fetch base stage1_decode_0xfbc
+  have hf_fd0 := stage1_fetch base stage1_decode_0xfd0
+  have hf_fd4 := stage1_fetch base stage1_decode_0xfd4
+  have hf_fdc := stage1_fetch base stage1_decode_0xfdc
+  have hf_fe0 := stage1_fetch base stage1_decode_0xfe0
+  have hf_ff4 := stage1_fetch base stage1_decode_0xff4
+  have hf_ff8 := stage1_fetch base stage1_decode_0xff8
+  have hf_1000 := stage1_fetch base stage1_decode_0x1000
+  have hf_1004 := stage1_fetch base stage1_decode_0x1004
+  have hf_1018 := stage1_fetch base stage1_decode_0x1018
+  have hf_101c := stage1_fetch base stage1_decode_0x101c
+  have hf_1020 := stage1_fetch base stage1_decode_0x1020
+  wp_sym_steps 1
+  refine step_mov16b (pc' := base + 0xf00#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xefc) (by wp_norm_lhs) (by pc4) ?_
+  refine step_movi4s_8 (pc' := base + 0xf04#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf00) (by pc4) ?_
+  -- byte 0
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xf10#64) (m := mask &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf0c)
+    (by wp_norm_lhs) hm0 (byteAt mask 0).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf14#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf10) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf18#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf14) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xf1c#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf18)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem0
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xf28#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf24) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 1
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xf34#64) (m := mask >>> 8 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf30)
+    (by wp_norm_lhs) hm1 (byteAt mask 1).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf38#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf34) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf3c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf38) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xf40#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf3c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem1
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xf4c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf48) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 2
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xf58#64) (m := mask >>> 16 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf54)
+    (by wp_norm_lhs) hm2 (byteAt mask 2).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf5c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf58) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf60#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf5c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xf64#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf60)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem2
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xf70#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf6c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 3
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xf7c#64) (m := mask >>> 24 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf78)
+    (by wp_norm_lhs) hm3 (byteAt mask 3).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf80#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf7c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xf84#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf80) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xf88#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf84)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem3
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xf94#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf90) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 4
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xfa0#64) (m := mask >>> 32 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xf9c)
+    (by wp_norm_lhs) hm4 (byteAt mask 4).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xfa4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfa0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xfa8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfa4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xfac#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfa8)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem4
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xfb8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfb4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 5
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xfc4#64) (m := mask >>> 40 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfc0)
+    (by wp_norm_lhs) hm5 (byteAt mask 5).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xfc8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfc4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xfcc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfc8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xfd0#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfcc)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem5
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xfdc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfd8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 6
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xfe8#64) (m := mask >>> 48 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfe4)
+    (by wp_norm_lhs) hm6 (byteAt mask 6).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xfec#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfe8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xff0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xfec) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xff4#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xff0)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem6
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x1000#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xffc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 7
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x100c#64) (m := mask >>> 56) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1008)
+    (by wp_norm_lhs) hm7 (byteAt mask 7).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1010#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x100c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1014#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1010) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x1018#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1014)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem7
+  wp_sym_steps 3
+  refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
+  refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
+  · simp only [add4s_splat32, BitVec.add_assoc]
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ (BitVec.add_zero _).symm
+    exact FlatInv.init arr written
+  · rw [hlen]; wp_norm_lhs
+  · unfold Stage1BPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hv14]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+/-- Fast path (`base + 0xdbc#64` to `base + Stage1Labels.bs_flatten_done`):
+    SWAR `MUL` prefix sums and the 4-copy LUT, correct when every byte of `mask` has at most
+    4 set bits. -/
+theorem bs_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + 0xdbc#64)
+    (hle : ∀ k : Fin 8, bytePopcnt (getByte8 mask k) ≤ 4)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx11 : s.readReg64 (.gpr 11#5) = popcntWord mask)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hv15 : s.readVReg128 15#5 = splat32 (baseIdx + 32#32))
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase)
+    (hx27 : s.readReg64 (.gpr 27#5) = lutBase + 4096#64)
+    (hx30 : s.readReg64 (.gpr 30#5) = lutBase + 8192#64)
+    (hx20 : s.readReg64 (.gpr 20#5) = lutBase + 12288#64)
+    (hx29 : s.readReg64 (.gpr 29#5) = 0x0101010101010101#64)
+    :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.bs_flatten_done) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost Stage1BPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hle' : ∀ k, k < 8 → cntAt mask k ≤ 4 := fun k hk => hle ⟨k, hk⟩
+  have hlen := bitsOfU64_length mask
+  obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
+  obtain ⟨hq1, hq2, hq3, hq4, hq5, hq6, hq7, hq8⟩ := prefix_fields mask hle'
+  have b0 : lutBase + BitVec.ofNat 64 (4096 * 0) = lutBase := BitVec.add_zero _
+  have b1 : lutBase + BitVec.ofNat 64 (4096 * 1) = lutBase + 4096#64 := rfl
+  have b2 : lutBase + BitVec.ofNat 64 (4096 * 2) = lutBase + 8192#64 := rfl
+  have b3 : lutBase + BitVec.ofNat 64 (4096 * 3) = lutBase + 12288#64 := rfl
+  have e0 : outBase + BitVec.ofNat 64 (4 * written) =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) := rfl
+  have e1 := x2_step0 outBase written (preCnt mask 1)
+  have e2 := x2_step0 outBase written (preCnt mask 2)
+  have e3 := x2_step0 outBase written (preCnt mask 3)
+  have e4 := x2_step0 outBase written (preCnt mask 4)
+  have e5 := x2_step0 outBase written (preCnt mask 5)
+  have e6 := x2_step0 outBase written (preCnt mask 6)
+  have e7 := x2_step0 outBase written (preCnt mask 7)
+  have e8 := x2_step0 outBase written (preCnt mask 8)
+  have hf_dbc := stage1_fetch base stage1_decode_0xdbc
+  have hf_dc0 := stage1_fetch base stage1_decode_0xdc0
+  have hf_dc4 := stage1_fetch base stage1_decode_0xdc4
+  have hf_dc8 := stage1_fetch base stage1_decode_0xdc8
+  have hf_dcc := stage1_fetch base stage1_decode_0xdcc
+  have hf_dd0 := stage1_fetch base stage1_decode_0xdd0
+  have hf_dd4 := stage1_fetch base stage1_decode_0xdd4
+  have hf_dd8 := stage1_fetch base stage1_decode_0xdd8
+  have hf_ddc := stage1_fetch base stage1_decode_0xddc
+  have hf_e20 := stage1_fetch base stage1_decode_0xe20
+  have hf_e24 := stage1_fetch base stage1_decode_0xe24
+  have hf_e28 := stage1_fetch base stage1_decode_0xe28
+  have hf_e2c := stage1_fetch base stage1_decode_0xe2c
+  have hf_e30 := stage1_fetch base stage1_decode_0xe30
+  have hf_e34 := stage1_fetch base stage1_decode_0xe34
+  have hf_e38 := stage1_fetch base stage1_decode_0xe38
+  have hf_e3c := stage1_fetch base stage1_decode_0xe3c
+  have hf_e40 := stage1_fetch base stage1_decode_0xe40
+  have hf_e44 := stage1_fetch base stage1_decode_0xe44
+  have hf_e48 := stage1_fetch base stage1_decode_0xe48
+  have hf_e4c := stage1_fetch base stage1_decode_0xe4c
+  have hf_e50 := stage1_fetch base stage1_decode_0xe50
+  have hf_e54 := stage1_fetch base stage1_decode_0xe54
+  have hf_e58 := stage1_fetch base stage1_decode_0xe58
+  have hf_e7c := stage1_fetch base stage1_decode_0xe7c
+  wp_sym_steps 9
+  refine step_lut_ldr (pc' := base + 0xde4#64) (m := mask &&& 255#64) (idx := (byteAt mask 0).toNat * 4) 0
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xde0) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm0 (byteAt mask 0).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xde8#64) (m := mask >>> 8 &&& 255#64) (idx := 1024 + (byteAt mask 1).toNat * 4) 1
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xde4) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm1 (byteAt mask 1).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xdec#64) (m := mask >>> 16 &&& 255#64) (idx := 2048 + (byteAt mask 2).toNat * 4) 2
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xde8) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm2 (byteAt mask 2).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xdf0#64) (m := mask >>> 24 &&& 255#64) (idx := 3072 + (byteAt mask 3).toNat * 4) 3
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xdec) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm3 (byteAt mask 3).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xdf4#64) (m := mask >>> 32 &&& 255#64) (idx := (byteAt mask 4).toNat * 4) 0
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xdf0) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm4 (byteAt mask 4).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xdf8#64) (m := mask >>> 40 &&& 255#64) (idx := 1024 + (byteAt mask 5).toNat * 4) 1
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xdf4) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm5 (byteAt mask 5).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xdfc#64) (m := mask >>> 48 &&& 255#64) (idx := 2048 + (byteAt mask 6).toNat * 4) 2
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xdf8) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm6 (byteAt mask 6).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0xe00#64) (m := mask >>> 56) (idx := 3072 + (byteAt mask 7).toNat * 4) 3
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xdfc) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm7 (byteAt mask 7).isLt (by omega) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe04#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe00) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe08#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe04) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe0c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe08) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe10#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe0c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe14#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe10) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe18#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe14) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe1c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe18) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xe20#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe1c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  wp_sym_steps 15
+  refine step_out_str (pc' := base + 0xe60#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe5c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem0
+  refine step_out_str (pc' := base + 0xe64#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe60)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem1
+  refine step_out_str (pc' := base + 0xe68#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe64)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem2
+  refine step_out_str (pc' := base + 0xe6c#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe68)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem3
+  refine step_out_str (pc' := base + 0xe70#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe6c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem4
+  refine step_out_str (pc' := base + 0xe74#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe70)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem5
+  refine step_out_str (pc' := base + 0xe78#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe74)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem6
+  refine step_out_str (pc' := base + 0xe7c#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xe78)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem7
+  wp_sym_steps 1
+  refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
+  refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
+  · refine FlatInv.fast_step (c := 3) ?_ (hle' 7 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 3)
+    refine FlatInv.fast_step (c := 2) ?_ (hle' 6 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 2)
+    refine FlatInv.fast_step (c := 1) ?_ (hle' 5 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 1)
+    refine FlatInv.fast_step (c := 0) ?_ (hle' 4 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 0)
+    refine FlatInv.fast_step (c := 3) ?_ (hle' 3 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 3)
+    refine FlatInv.fast_step (c := 2) ?_ (hle' 2 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 2)
+    refine FlatInv.fast_step (c := 1) ?_ (hle' 1 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 1)
+    refine FlatInv.fast_step (c := 0) ?_ (hle' 0 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 0)
+    exact FlatInv.init arr written
+  · rw [hlen]; wp_norm_lhs
+  · unfold Stage1BPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx20]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx27]; wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · rw [hx29]; wp_norm_lhs
+    · rw [hx30]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hv14]; wp_norm_lhs
+    · rw [hv15]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+/-- Full Stage 1B flatten (`base + 0xd8c#64` to `base + Stage1Labels.bs_flatten_done`):
+    9-op SWAR per-byte popcount, SWAR `≤ 4` dispatch, then the fast or dense flatten path. -/
+theorem bs_flatten_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + 0xd8c#64)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hv15 : s.readVReg128 15#5 = splat32 (baseIdx + 32#32))
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase)
+    (hx27 : s.readReg64 (.gpr 27#5) = lutBase + 4096#64)
+    (hx30 : s.readReg64 (.gpr 30#5) = lutBase + 8192#64)
+    (hx20 : s.readReg64 (.gpr 20#5) = lutBase + 12288#64)
+    (hx29 : s.readReg64 (.gpr 29#5) = 0x0101010101010101#64)
+    (hx25 : s.readReg64 (.gpr 25#5) = 0x0303030303030303#64) :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.bs_flatten_done) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost Stage1BPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hf_d8c := stage1_fetch base stage1_decode_0xd8c
+  have hf_d90 := stage1_fetch base stage1_decode_0xd90
+  have hf_d94 := stage1_fetch base stage1_decode_0xd94
+  have hf_d98 := stage1_fetch base stage1_decode_0xd98
+  have hf_d9c := stage1_fetch base stage1_decode_0xd9c
+  have hf_da0 := stage1_fetch base stage1_decode_0xda0
+  have hf_da4 := stage1_fetch base stage1_decode_0xda4
+  have hf_da8 := stage1_fetch base stage1_decode_0xda8
+  have hf_dac := stage1_fetch base stage1_decode_0xdac
+  have hf_db0 := stage1_fetch base stage1_decode_0xdb0
+  have hf_db4 := stage1_fetch base stage1_decode_0xdb4
+  have hf_db8 := stage1_fetch base stage1_decode_0xdb8
+  wp_sym_steps 9
+  rw [swar_popcnt_eq_popcntWord]
+  wp_sym_steps 3
+  have hsw := swar_le4_check_iff (cnt8 (getByte8 mask 0)) (cnt8 (getByte8 mask 1))
+    (cnt8 (getByte8 mask 2)) (cnt8 (getByte8 mask 3)) (cnt8 (getByte8 mask 4))
+    (cnt8 (getByte8 mask 5)) (cnt8 (getByte8 mask 6)) (cnt8 (getByte8 mask 7))
+    (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _)
+  refine SepWP.ite (State.pc_setPC _ _) (fun _ => ?_) (fun hc => ?_)
+  · refine SepWP.mono (bs_flatten_dense_spec base lutBase outBase mask baseIdx written cap arr _
+      (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) hcap (by wp_norm_lhs) (by wp_norm_lhs)) ?_
+    intro sf Pf _ _ hp
+    refine FlattenPost.rebase (pres := Stage1BPreserved) (fun h1 h2 => h1.trans h2) ?_ hp
+    unfold Stage1BPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx20]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx25]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx27]; wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · rw [hx29]; wp_norm_lhs
+    · rw [hx30]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hv14]; wp_norm_lhs
+    · rw [hv15]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+  · have hz := hsw.symm.trans (Decidable.not_not.mp hc)
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hz
+    obtain ⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := hz
+    have hle : ∀ k : Fin 8, bytePopcnt (getByte8 mask k) ≤ 4 := by
+      intro k
+      match k with
+      | ⟨0, _⟩ => exact le4_of_cnt8 _ h0
+      | ⟨1, _⟩ => exact le4_of_cnt8 _ h1
+      | ⟨2, _⟩ => exact le4_of_cnt8 _ h2
+      | ⟨3, _⟩ => exact le4_of_cnt8 _ h3
+      | ⟨4, _⟩ => exact le4_of_cnt8 _ h4
+      | ⟨5, _⟩ => exact le4_of_cnt8 _ h5
+      | ⟨6, _⟩ => exact le4_of_cnt8 _ h6
+      | ⟨7, _⟩ => exact le4_of_cnt8 _ h7
+      | ⟨n + 8, h⟩ => omega
+    refine SepWP.mono (bs_flatten_fast_spec base lutBase outBase mask baseIdx written cap arr _
+      (by wp_norm_lhs) (by wp_norm_lhs) hle (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) hcap (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)) ?_
+    intro sf Pf _ _ hp
+    refine FlattenPost.rebase (pres := Stage1BPreserved) (fun h1 h2 => h1.trans h2) ?_ hp
+    unfold Stage1BPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx20]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx25]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx27]; wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · rw [hx29]; wp_norm_lhs
+    · rw [hx30]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hv14]; wp_norm_lhs
+    · rw [hv15]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+/-- Dense path (`base + Stage1Labels.utf8_flatten_dense` to `base + Stage1Labels.utf8_nobs_done`):
+    the interleaved 8 KB LUT, correct for every `mask`. -/
+theorem utf8_flatten_dense_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.utf8_flatten_dense)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx11 : s.readReg64 (.gpr 11#5) = popcntWord mask)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase) :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.utf8_nobs_done) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost Utf8FlattenPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hlen := bitsOfU64_length mask
+  obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
+  obtain ⟨hp0, hp1, hp2, hp3, hp4, hp5, hp6, hp7⟩ := popcnt_fields mask
+  have e0 : outBase + BitVec.ofNat 64 (4 * written) =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) := rfl
+  have e1 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) +
+      BitVec.ofNat 64 (cntAt mask 0) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 1)) :=
+    x2_step outBase written (preCnt mask 0) (cntAt mask 0) _ rfl
+  have e2 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 1)) +
+      BitVec.ofNat 64 (cntAt mask 1) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 2)) :=
+    x2_step outBase written (preCnt mask 1) (cntAt mask 1) _ rfl
+  have e3 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 2)) +
+      BitVec.ofNat 64 (cntAt mask 2) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 3)) :=
+    x2_step outBase written (preCnt mask 2) (cntAt mask 2) _ rfl
+  have e4 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 3)) +
+      BitVec.ofNat 64 (cntAt mask 3) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 4)) :=
+    x2_step outBase written (preCnt mask 3) (cntAt mask 3) _ rfl
+  have e5 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 4)) +
+      BitVec.ofNat 64 (cntAt mask 4) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 5)) :=
+    x2_step outBase written (preCnt mask 4) (cntAt mask 4) _ rfl
+  have e6 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 5)) +
+      BitVec.ofNat 64 (cntAt mask 5) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 6)) :=
+    x2_step outBase written (preCnt mask 5) (cntAt mask 5) _ rfl
+  have e7 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 6)) +
+      BitVec.ofNat 64 (cntAt mask 6) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 7)) :=
+    x2_step outBase written (preCnt mask 6) (cntAt mask 6) _ rfl
+  have e8 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 7)) +
+      BitVec.ofNat 64 (cntAt mask 7) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 8)) :=
+    x2_step outBase written (preCnt mask 7) (cntAt mask 7) _ rfl
+  have hf_a4c := stage1_fetch base stage1_decode_0xa4c
+  have hf_a58 := stage1_fetch base stage1_decode_0xa58
+  have hf_a5c := stage1_fetch base stage1_decode_0xa5c
+  have hf_a70 := stage1_fetch base stage1_decode_0xa70
+  have hf_a74 := stage1_fetch base stage1_decode_0xa74
+  have hf_a7c := stage1_fetch base stage1_decode_0xa7c
+  have hf_a80 := stage1_fetch base stage1_decode_0xa80
+  have hf_a94 := stage1_fetch base stage1_decode_0xa94
+  have hf_a98 := stage1_fetch base stage1_decode_0xa98
+  have hf_aa0 := stage1_fetch base stage1_decode_0xaa0
+  have hf_aa4 := stage1_fetch base stage1_decode_0xaa4
+  have hf_ab8 := stage1_fetch base stage1_decode_0xab8
+  have hf_abc := stage1_fetch base stage1_decode_0xabc
+  have hf_ac4 := stage1_fetch base stage1_decode_0xac4
+  have hf_ac8 := stage1_fetch base stage1_decode_0xac8
+  have hf_adc := stage1_fetch base stage1_decode_0xadc
+  have hf_ae0 := stage1_fetch base stage1_decode_0xae0
+  have hf_ae8 := stage1_fetch base stage1_decode_0xae8
+  have hf_aec := stage1_fetch base stage1_decode_0xaec
+  have hf_b00 := stage1_fetch base stage1_decode_0xb00
+  have hf_b04 := stage1_fetch base stage1_decode_0xb04
+  have hf_b0c := stage1_fetch base stage1_decode_0xb0c
+  have hf_b10 := stage1_fetch base stage1_decode_0xb10
+  have hf_b24 := stage1_fetch base stage1_decode_0xb24
+  have hf_b28 := stage1_fetch base stage1_decode_0xb28
+  have hf_b30 := stage1_fetch base stage1_decode_0xb30
+  have hf_b34 := stage1_fetch base stage1_decode_0xb34
+  have hf_b48 := stage1_fetch base stage1_decode_0xb48
+  have hf_b4c := stage1_fetch base stage1_decode_0xb4c
+  have hf_b54 := stage1_fetch base stage1_decode_0xb54
+  have hf_b58 := stage1_fetch base stage1_decode_0xb58
+  have hf_b6c := stage1_fetch base stage1_decode_0xb6c
+  have hf_b70 := stage1_fetch base stage1_decode_0xb70
+  have hf_b74 := stage1_fetch base stage1_decode_0xb74
+  wp_sym_steps 1
+  refine step_mov16b (pc' := base + 0xa54#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa50) (by wp_norm_lhs) (by pc4) ?_
+  refine step_movi4s_8 (pc' := base + 0xa58#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa54) (by pc4) ?_
+  -- byte 0
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xa64#64) (m := mask &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa60)
+    (by wp_norm_lhs) hm0 (byteAt mask 0).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xa68#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa64) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xa6c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa68) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xa70#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa6c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem0
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xa7c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa78) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 1
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xa88#64) (m := mask >>> 8 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa84)
+    (by wp_norm_lhs) hm1 (byteAt mask 1).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xa8c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa88) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xa90#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa8c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xa94#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa90)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem1
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xaa0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa9c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 2
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xaac#64) (m := mask >>> 16 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xaa8)
+    (by wp_norm_lhs) hm2 (byteAt mask 2).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xab0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xaac) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xab4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xab0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xab8#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xab4)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem2
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xac4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xac0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 3
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xad0#64) (m := mask >>> 24 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xacc)
+    (by wp_norm_lhs) hm3 (byteAt mask 3).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xad4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xad0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xad8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xad4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xadc#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xad8)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem3
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xae8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xae4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 4
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xaf4#64) (m := mask >>> 32 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xaf0)
+    (by wp_norm_lhs) hm4 (byteAt mask 4).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xaf8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xaf4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xafc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xaf8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xb00#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xafc)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem4
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xb0c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb08) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 5
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xb18#64) (m := mask >>> 40 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb14)
+    (by wp_norm_lhs) hm5 (byteAt mask 5).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xb1c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb18) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xb20#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb1c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xb24#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb20)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem5
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xb30#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb2c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 6
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xb3c#64) (m := mask >>> 48 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb38)
+    (by wp_norm_lhs) hm6 (byteAt mask 6).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xb40#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb3c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xb44#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb40) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xb48#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb44)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem6
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0xb54#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb50) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 7
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0xb60#64) (m := mask >>> 56) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb5c)
+    (by wp_norm_lhs) hm7 (byteAt mask 7).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0xb64#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb60) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0xb68#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb64) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0xb6c#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xb68)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem7
+  wp_sym_steps 3
+  refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
+  refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
+  · simp only [add4s_splat32, BitVec.add_assoc]
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ (BitVec.add_zero _).symm
+    exact FlatInv.init arr written
+  · rw [hlen]; wp_norm_lhs
+  · unfold Utf8FlattenPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+/-- Fast path (`base + 0x98c#64` to `base + Stage1Labels.utf8_nobs_done`):
+    SWAR `MUL` prefix sums and the 4-copy LUT, correct when every byte of `mask` has at most
+    4 set bits. -/
+theorem utf8_flatten_fast_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + 0x98c#64)
+    (hle : ∀ k : Fin 8, bytePopcnt (getByte8 mask k) ≤ 4)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx17 : s.readReg64 (.gpr 17#5) = popcntWord mask * 0x0101010101010101#64)
+    (hx15 : s.readReg64 (.gpr 15#5) = (popcntWord mask * 0x0101010101010101#64) >>> 56)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hv15 : s.readVReg128 15#5 = splat32 (baseIdx + 32#32))
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase)
+    (hx27 : s.readReg64 (.gpr 27#5) = lutBase + 4096#64)
+    (hx30 : s.readReg64 (.gpr 30#5) = lutBase + 8192#64)
+    (hx20 : s.readReg64 (.gpr 20#5) = lutBase + 12288#64)
+    :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.utf8_nobs_done) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost Utf8FlattenPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hle' : ∀ k, k < 8 → cntAt mask k ≤ 4 := fun k hk => hle ⟨k, hk⟩
+  have hlen := bitsOfU64_length mask
+  obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
+  obtain ⟨hq1, hq2, hq3, hq4, hq5, hq6, hq7, hq8⟩ := prefix_fields mask hle'
+  have b0 : lutBase + BitVec.ofNat 64 (4096 * 0) = lutBase := BitVec.add_zero _
+  have b1 : lutBase + BitVec.ofNat 64 (4096 * 1) = lutBase + 4096#64 := rfl
+  have b2 : lutBase + BitVec.ofNat 64 (4096 * 2) = lutBase + 8192#64 := rfl
+  have b3 : lutBase + BitVec.ofNat 64 (4096 * 3) = lutBase + 12288#64 := rfl
+  have e0 : outBase + BitVec.ofNat 64 (4 * written) =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) := rfl
+  have e1 := x2_step0 outBase written (preCnt mask 1)
+  have e2 := x2_step0 outBase written (preCnt mask 2)
+  have e3 := x2_step0 outBase written (preCnt mask 3)
+  have e4 := x2_step0 outBase written (preCnt mask 4)
+  have e5 := x2_step0 outBase written (preCnt mask 5)
+  have e6 := x2_step0 outBase written (preCnt mask 6)
+  have e7 := x2_step0 outBase written (preCnt mask 7)
+  have e8 := x2_step0 outBase written (preCnt mask 8)
+  have hf_98c := stage1_fetch base stage1_decode_0x98c
+  have hf_990 := stage1_fetch base stage1_decode_0x990
+  have hf_994 := stage1_fetch base stage1_decode_0x994
+  have hf_998 := stage1_fetch base stage1_decode_0x998
+  have hf_99c := stage1_fetch base stage1_decode_0x99c
+  have hf_9a0 := stage1_fetch base stage1_decode_0x9a0
+  have hf_9a4 := stage1_fetch base stage1_decode_0x9a4
+  have hf_9a8 := stage1_fetch base stage1_decode_0x9a8
+  have hf_9ec := stage1_fetch base stage1_decode_0x9ec
+  have hf_9f0 := stage1_fetch base stage1_decode_0x9f0
+  have hf_9f4 := stage1_fetch base stage1_decode_0x9f4
+  have hf_9f8 := stage1_fetch base stage1_decode_0x9f8
+  have hf_9fc := stage1_fetch base stage1_decode_0x9fc
+  have hf_a00 := stage1_fetch base stage1_decode_0xa00
+  have hf_a04 := stage1_fetch base stage1_decode_0xa04
+  have hf_a08 := stage1_fetch base stage1_decode_0xa08
+  have hf_a0c := stage1_fetch base stage1_decode_0xa0c
+  have hf_a10 := stage1_fetch base stage1_decode_0xa10
+  have hf_a14 := stage1_fetch base stage1_decode_0xa14
+  have hf_a18 := stage1_fetch base stage1_decode_0xa18
+  have hf_a1c := stage1_fetch base stage1_decode_0xa1c
+  have hf_a20 := stage1_fetch base stage1_decode_0xa20
+  have hf_a44 := stage1_fetch base stage1_decode_0xa44
+  have hf_a48 := stage1_fetch base stage1_decode_0xa48
+  wp_sym_steps 8
+  refine step_lut_ldr (pc' := base + 0x9b0#64) (m := mask &&& 255#64) (idx := (byteAt mask 0).toNat * 4) 0
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9ac) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm0 (byteAt mask 0).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9b4#64) (m := mask >>> 8 &&& 255#64) (idx := 1024 + (byteAt mask 1).toNat * 4) 1
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9b0) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm1 (byteAt mask 1).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9b8#64) (m := mask >>> 16 &&& 255#64) (idx := 2048 + (byteAt mask 2).toNat * 4) 2
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9b4) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm2 (byteAt mask 2).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9bc#64) (m := mask >>> 24 &&& 255#64) (idx := 3072 + (byteAt mask 3).toNat * 4) 3
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9b8) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm3 (byteAt mask 3).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9c0#64) (m := mask >>> 32 &&& 255#64) (idx := (byteAt mask 4).toNat * 4) 0
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9bc) (by rw [b0]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm4 (byteAt mask 4).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9c4#64) (m := mask >>> 40 &&& 255#64) (idx := 1024 + (byteAt mask 5).toNat * 4) 1
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9c0) (by rw [b1]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm5 (byteAt mask 5).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9c8#64) (m := mask >>> 48 &&& 255#64) (idx := 2048 + (byteAt mask 6).toNat * 4) 2
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9c4) (by rw [b2]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm6 (byteAt mask 6).isLt (by omega) (by pc4) ?_
+  refine step_lut_ldr (pc' := base + 0x9cc#64) (m := mask >>> 56) (idx := 3072 + (byteAt mask 7).toNat * 4) 3
+    (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9c8) (by rw [b3]; wp_norm_lhs) (by wp_norm_lhs) (by omega) hm7 (byteAt mask 7).isLt (by omega) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9d0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9cc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9d4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9d0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9d8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9d4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9dc#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9d8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9e0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9dc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9e4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9e0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9e8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9e4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x9ec#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x9e8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  wp_sym_steps 14
+  refine step_out_str (pc' := base + 0xa28#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa24)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem0
+  refine step_out_str (pc' := base + 0xa2c#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa28)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem1
+  refine step_out_str (pc' := base + 0xa30#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa2c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem2
+  refine step_out_str (pc' := base + 0xa34#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa30)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem3
+  refine step_out_str (pc' := base + 0xa38#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa34)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem4
+  refine step_out_str (pc' := base + 0xa3c#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa38)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem5
+  refine step_out_str (pc' := base + 0xa40#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa3c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem6
+  refine step_out_str (pc' := base + 0xa44#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0xa40)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem7
+  wp_sym_steps 2
+  refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
+  refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
+  · refine FlatInv.fast_step (c := 3) ?_ (hle' 7 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 3)
+    refine FlatInv.fast_step (c := 2) ?_ (hle' 6 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 2)
+    refine FlatInv.fast_step (c := 1) ?_ (hle' 5 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 1)
+    refine FlatInv.fast_step (c := 0) ?_ (hle' 4 (by omega)) (by omega) (by omega) (bv32_fast_hi baseIdx 0)
+    refine FlatInv.fast_step (c := 3) ?_ (hle' 3 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 3)
+    refine FlatInv.fast_step (c := 2) ?_ (hle' 2 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 2)
+    refine FlatInv.fast_step (c := 1) ?_ (hle' 1 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 1)
+    refine FlatInv.fast_step (c := 0) ?_ (hle' 0 (by omega)) (by omega) (by omega) (bv32_fast_lo baseIdx 0)
+    exact FlatInv.init arr written
+  · rw [hlen]; wp_norm_lhs
+  · unfold Utf8FlattenPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx20]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx27]; wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx30]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+/-- UTF-8 `> 8` structural-indices flatten (`base + Stage1Labels.utf8_flatten_gt8` to `base + Stage1Labels.utf8_nobs_done`):
+    materializes `v14`/`v15` from `w26`, tests `≤ 4` per byte using precomputed
+    `x11`/`x17`/`x15`, and dispatches to the fast or dense flatten path. -/
+theorem utf8_flatten_gt8_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + Stage1Labels.utf8_flatten_gt8)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx11 : s.readReg64 (.gpr 11#5) = swarBytePopcnt mask)
+    (hx17 : s.readReg64 (.gpr 17#5) = swarBytePopcnt mask * 0x0101010101010101#64)
+    (hx15 : s.readReg64 (.gpr 15#5) = (swarBytePopcnt mask * 0x0101010101010101#64) >>> 56)
+    (hx26 : (s.readReg64 (.gpr 26#5)).truncate 32 = baseIdx)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase)
+    (hx27 : s.readReg64 (.gpr 27#5) = lutBase + 4096#64)
+    (hx30 : s.readReg64 (.gpr 30#5) = lutBase + 8192#64)
+    (hx20 : s.readReg64 (.gpr 20#5) = lutBase + 12288#64)
+    (hx25 : s.readReg64 (.gpr 25#5) = 0x0303030303030303#64) :
+    SepWP (stage1WordsProgram base) (base + Stage1Labels.utf8_nobs_done) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost Utf8FlattenPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  rw [swarBytePopcnt_eq_popcntWord] at hx11 hx17 hx15
+  have hf_978 := stage1_fetch base stage1_decode_0x978
+  have hf_980 := stage1_fetch base stage1_decode_0x980
+  have hf_984 := stage1_fetch base stage1_decode_0x984
+  have hf_988 := stage1_fetch base stage1_decode_0x988
+  refine step_dup4s_val (pc' := base + 0x978#64) (r := .gpr 26#5) (v := baseIdx) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x974) rfl (by wp_norm_lhs) (by pc4) ?_
+  wp_sym_steps 1
+  refine step_dup4s_val (pc' := base + 0x980#64) (r := .gpr 12#5) (v := baseIdx + 32#32) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x97c) rfl (by wp_norm_lhs) (by pc4) ?_
+  wp_sym_steps 3
+  have hsw := swar_le4_check_iff (cnt8 (getByte8 mask 0)) (cnt8 (getByte8 mask 1))
+    (cnt8 (getByte8 mask 2)) (cnt8 (getByte8 mask 3)) (cnt8 (getByte8 mask 4))
+    (cnt8 (getByte8 mask 5)) (cnt8 (getByte8 mask 6)) (cnt8 (getByte8 mask 7))
+    (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _) (cnt8_le8 _)
+  refine SepWP.ite (State.pc_setPC _ _) (fun _ => ?_) (fun hc => ?_)
+  · refine SepWP.mono (utf8_flatten_dense_spec base lutBase outBase mask baseIdx written cap arr _
+      (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) hcap (by wp_norm_lhs) (by wp_norm_lhs)) ?_
+    intro sf Pf _ _ hp
+    refine FlattenPost.rebase (pres := Utf8FlattenPreserved) (fun h1 h2 => h1.trans h2) ?_ hp
+    unfold Utf8FlattenPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx20]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx25]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx27]; wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx30]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+  · have hz := hsw.symm.trans (Decidable.not_not.mp hc)
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hz
+    obtain ⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := hz
+    have hle : ∀ k : Fin 8, bytePopcnt (getByte8 mask k) ≤ 4 := by
+      intro k
+      match k with
+      | ⟨0, _⟩ => exact le4_of_cnt8 _ h0
+      | ⟨1, _⟩ => exact le4_of_cnt8 _ h1
+      | ⟨2, _⟩ => exact le4_of_cnt8 _ h2
+      | ⟨3, _⟩ => exact le4_of_cnt8 _ h3
+      | ⟨4, _⟩ => exact le4_of_cnt8 _ h4
+      | ⟨5, _⟩ => exact le4_of_cnt8 _ h5
+      | ⟨6, _⟩ => exact le4_of_cnt8 _ h6
+      | ⟨7, _⟩ => exact le4_of_cnt8 _ h7
+      | ⟨n + 8, h⟩ => omega
+    refine SepWP.mono (utf8_flatten_fast_spec base lutBase outBase mask baseIdx written cap arr _
+      (by wp_norm_lhs) (by wp_norm_lhs) hle (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) hcap (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)) ?_
+    intro sf Pf _ _ hp
+    refine FlattenPost.rebase (pres := Utf8FlattenPreserved) (fun h1 h2 => h1.trans h2) ?_ hp
+    unfold Utf8FlattenPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx20]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx25]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx27]; wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx30]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+/-- Drain-loop dense flatten (`base + 0x1184#64` to `base + 0x12b8#64`):
+    `cnt.8b` per-byte popcount followed by the interleaved 8 KB dense LUT. -/
+theorem drain_dense_spec (base lutBase outBase mask : BitVec 64)
+    (baseIdx : BitVec 32) (written cap : Nat) (arr : Nat → BitVec 32) (s : State)
+    (hrun : s.status = .Running) (hpc : s.pc = base + 0x1184#64)
+    (hx10 : s.readReg64 (.gpr 10#5) = mask)
+    (hx2 : s.readReg64 (.gpr 2#5) = outBase + BitVec.ofNat 64 (4 * written))
+    (hcap : written + (bitsOfU64 mask).length + 8 ≤ cap)
+    (hv14 : s.readVReg128 14#5 = splat32 baseIdx)
+    (hx28 : s.readReg64 (.gpr 28#5) = lutBase) :
+    SepWP (stage1WordsProgram base) (base + 0x12b8#64) s
+      (stage1LutMem lutBase ∗ u32Buf outBase cap arr)
+      (FlattenPost DrainPreserved s lutBase outBase mask baseIdx written cap arr) := by
+  have hlen := bitsOfU64_length mask
+  obtain ⟨hm0, hm1, hm2, hm3, hm4, hm5, hm6, hm7⟩ := mask_fields mask
+  obtain ⟨hp0, hp1, hp2, hp3, hp4, hp5, hp6, hp7⟩ := popcnt_fields mask
+  have e0 : outBase + BitVec.ofNat 64 (4 * written) =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) := rfl
+  have e1 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 0)) +
+      BitVec.ofNat 64 (cntAt mask 0) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 1)) :=
+    x2_step outBase written (preCnt mask 0) (cntAt mask 0) _ rfl
+  have e2 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 1)) +
+      BitVec.ofNat 64 (cntAt mask 1) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 2)) :=
+    x2_step outBase written (preCnt mask 1) (cntAt mask 1) _ rfl
+  have e3 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 2)) +
+      BitVec.ofNat 64 (cntAt mask 2) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 3)) :=
+    x2_step outBase written (preCnt mask 2) (cntAt mask 2) _ rfl
+  have e4 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 3)) +
+      BitVec.ofNat 64 (cntAt mask 3) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 4)) :=
+    x2_step outBase written (preCnt mask 3) (cntAt mask 3) _ rfl
+  have e5 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 4)) +
+      BitVec.ofNat 64 (cntAt mask 4) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 5)) :=
+    x2_step outBase written (preCnt mask 4) (cntAt mask 4) _ rfl
+  have e6 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 5)) +
+      BitVec.ofNat 64 (cntAt mask 5) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 6)) :=
+    x2_step outBase written (preCnt mask 5) (cntAt mask 5) _ rfl
+  have e7 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 6)) +
+      BitVec.ofNat 64 (cntAt mask 6) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 7)) :=
+    x2_step outBase written (preCnt mask 6) (cntAt mask 6) _ rfl
+  have e8 : outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 7)) +
+      BitVec.ofNat 64 (cntAt mask 7) <<< 2 =
+      outBase + BitVec.ofNat 64 (4 * (written + preCnt mask 8)) :=
+    x2_step outBase written (preCnt mask 7) (cntAt mask 7) _ rfl
+  have hf_1190 := stage1_fetch base stage1_decode_0x1190
+  have hf_119c := stage1_fetch base stage1_decode_0x119c
+  have hf_11a0 := stage1_fetch base stage1_decode_0x11a0
+  have hf_11b4 := stage1_fetch base stage1_decode_0x11b4
+  have hf_11b8 := stage1_fetch base stage1_decode_0x11b8
+  have hf_11c0 := stage1_fetch base stage1_decode_0x11c0
+  have hf_11c4 := stage1_fetch base stage1_decode_0x11c4
+  have hf_11d8 := stage1_fetch base stage1_decode_0x11d8
+  have hf_11dc := stage1_fetch base stage1_decode_0x11dc
+  have hf_11e4 := stage1_fetch base stage1_decode_0x11e4
+  have hf_11e8 := stage1_fetch base stage1_decode_0x11e8
+  have hf_11fc := stage1_fetch base stage1_decode_0x11fc
+  have hf_1200 := stage1_fetch base stage1_decode_0x1200
+  have hf_1208 := stage1_fetch base stage1_decode_0x1208
+  have hf_120c := stage1_fetch base stage1_decode_0x120c
+  have hf_1220 := stage1_fetch base stage1_decode_0x1220
+  have hf_1224 := stage1_fetch base stage1_decode_0x1224
+  have hf_122c := stage1_fetch base stage1_decode_0x122c
+  have hf_1230 := stage1_fetch base stage1_decode_0x1230
+  have hf_1244 := stage1_fetch base stage1_decode_0x1244
+  have hf_1248 := stage1_fetch base stage1_decode_0x1248
+  have hf_1250 := stage1_fetch base stage1_decode_0x1250
+  have hf_1254 := stage1_fetch base stage1_decode_0x1254
+  have hf_1268 := stage1_fetch base stage1_decode_0x1268
+  have hf_126c := stage1_fetch base stage1_decode_0x126c
+  have hf_1274 := stage1_fetch base stage1_decode_0x1274
+  have hf_1278 := stage1_fetch base stage1_decode_0x1278
+  have hf_128c := stage1_fetch base stage1_decode_0x128c
+  have hf_1290 := stage1_fetch base stage1_decode_0x1290
+  have hf_1298 := stage1_fetch base stage1_decode_0x1298
+  have hf_129c := stage1_fetch base stage1_decode_0x129c
+  have hf_12b0 := stage1_fetch base stage1_decode_0x12b0
+  have hf_12b4 := stage1_fetch base stage1_decode_0x12b4
+  refine step_fmov_d_x (pc' := base + 0x1188#64) (r := .gpr 10#5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1184) rfl (by wp_norm_lhs) (by pc4) ?_
+  refine step_cnt8b (pc' := base + 0x118c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1188) (by wp_norm_lhs) (by pc4) ?_
+  refine step_fmov_x_d (pc' := base + 0x1190#64) (r := .gpr 11#5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x118c) rfl (by wp_norm_lhs) (by pc4) ?_
+  simp only [trunc64_zext128]
+  wp_sym_steps 1
+  refine step_mov16b (pc' := base + 0x1198#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1194) (by wp_norm_lhs) (by pc4) ?_
+  refine step_movi4s_8 (pc' := base + 0x119c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1198) (by pc4) ?_
+  -- byte 0
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x11a8#64) (m := mask &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11a4)
+    (by wp_norm_lhs) hm0 (byteAt mask 0).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x11ac#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11a8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x11b0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11ac) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x11b4#64) (written + preCnt mask 0) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11b0)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 0 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem0
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x11c0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11bc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 1
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x11cc#64) (m := mask >>> 8 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11c8)
+    (by wp_norm_lhs) hm1 (byteAt mask 1).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x11d0#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11cc) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x11d4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11d0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x11d8#64) (written + preCnt mask 1) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11d4)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 1 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem1
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x11e4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11e0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 2
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x11f0#64) (m := mask >>> 16 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11ec)
+    (by wp_norm_lhs) hm2 (byteAt mask 2).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x11f4#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11f0) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x11f8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11f4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x11fc#64) (written + preCnt mask 2) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x11f8)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 2 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem2
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x1208#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1204) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 3
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x1214#64) (m := mask >>> 24 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1210)
+    (by wp_norm_lhs) hm3 (byteAt mask 3).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1218#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1214) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x121c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1218) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x1220#64) (written + preCnt mask 3) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x121c)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 3 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem3
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x122c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1228) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 4
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x1238#64) (m := mask >>> 32 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1234)
+    (by wp_norm_lhs) hm4 (byteAt mask 4).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x123c#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1238) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1240#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x123c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x1244#64) (written + preCnt mask 4) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1240)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 4 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem4
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x1250#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x124c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 5
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x125c#64) (m := mask >>> 40 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1258)
+    (by wp_norm_lhs) hm5 (byteAt mask 5).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1260#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x125c) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1264#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1260) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x1268#64) (written + preCnt mask 5) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1264)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 5 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem5
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x1274#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1270) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 6
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x1280#64) (m := mask >>> 48 &&& 255#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x127c)
+    (by wp_norm_lhs) hm6 (byteAt mask 6).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1284#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1280) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x1288#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1284) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x128c#64) (written + preCnt mask 6) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1288)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 6 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem6
+  wp_sym_steps 2
+  refine step_add4s (pc' := base + 0x1298#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x1294) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  -- byte 7
+  wp_sym_steps 2
+  refine step_lut_ldp (pc' := base + 0x12a4#64) (m := mask >>> 56) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x12a0)
+    (by wp_norm_lhs) hm7 (byteAt mask 7).isLt (by pc4) ?_
+  refine step_add4s (pc' := base + 0x12a8#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x12a4) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_add4s (pc' := base + 0x12ac#64) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x12a8) (by wp_norm_lhs) (by wp_norm_lhs) (by pc4) ?_
+  refine step_out_stp (pc' := base + 0x12b0#64) (written + preCnt mask 7) (by wp_norm_lhs) (by wp_norm_lhs) (stage1_fetch base stage1_decode_0x12ac)
+    (by wp_norm_lhs) (by wp_norm_lhs) (by wp_norm_lhs)
+    (by have := preCnt_mono mask (show 7 ≤ 8 by omega); omega) (by pc4) ?_
+  intro mem7
+  wp_sym_steps 2
+  refine SepWP.done (by wp_norm_lhs) (by wp_norm_lhs) ?_
+  refine ⟨_, rfl, and4_of (FlatInv.final ?_) ?_ ?_⟩
+  · simp only [add4s_splat32, BitVec.add_assoc]
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ rfl
+    refine FlatInv.dense_step ?_ (BitVec.add_zero _).symm
+    exact FlatInv.init arr written
+  · rw [hlen]; wp_norm_lhs
+  · unfold DrainPreserved
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hx28]; wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · wp_norm_lhs
+    · rw [hv14]; wp_norm_lhs
+    · wp_norm_lhs
+
+/- END GENERATED FLATTEN SPECS -/
 
 end SimdJson.Proofs.FlattenAsm

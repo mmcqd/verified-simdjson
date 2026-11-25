@@ -56,7 +56,7 @@ def stage1StepInStr (st : Stage1State) (b : UInt8) : Bool × Stage1State :=
     else if b == 0x5c then -- '\\'
       (false, { st with escaped := true })
     else if b == 0x22 then -- '"'
-      (false, { st with inString := false })
+      (true, { st with inString := false })
     else
       (false, st)
   else
@@ -69,15 +69,16 @@ def stage1StepInStr (st : Stage1State) (b : UInt8) : Bool × Stage1State :=
     else
       (!st.prevWasScalar, { st with prevWasScalar := true })
 
-/-- Single-byte transition of the global backslash-escape scanner (matching `simdjson`
-    Stage 1's `find_escaped` carry-chain and our AArch64 kernel).
+/-- Single-byte transition of the global backslash-escape scanner (matching our promoted
+    AArch64 Stage 1 kernel, which emits both opening and closing unescaped quotes so Stage 2
+    knows every string's exact length in O(1)).
     Agrees identically with `stage1StepInStr` whenever `'\\'` never appears outside strings
     (in particular, on all valid RFC 8259 JSON documents). -/
 def stage1StepGlobal (st : Stage1State) (b : UInt8) : Bool × Stage1State :=
   let nextEsc := !st.escaped && (b == 0x5c)
   let realQ := (b == 0x22) && !st.escaped
   if st.inString then
-    (false, { inString := !realQ, escaped := nextEsc, prevWasScalar := false })
+    (realQ, { inString := !realQ, escaped := nextEsc, prevWasScalar := false })
   else
     if realQ then
       (true, { inString := true, escaped := nextEsc, prevWasScalar := false })
@@ -88,8 +89,8 @@ def stage1StepGlobal (st : Stage1State) (b : UInt8) : Bool × Stage1State :=
     else
       (!st.prevWasScalar, { inString := false, escaped := nextEsc, prevWasScalar := true })
 
-/-- Reference byte-by-byte `simdjson` Stage 1 structural indexer (in-string-only escape).
-    Emits the byte offset of every structural operator (`{}[]:,`), opening quote (`"`),
+/-- Reference byte-by-byte Stage 1 structural indexer (in-string-only escape).
+    Emits the byte offset of every structural operator (`{}[]:,`), opening and closing quote (`"`),
     and start of every pseudo-scalar token (numbers, `true`, `false`, `null`, etc.)
     outside of string literals. -/
 def stage1Index (input : ByteArray) : Stage1Result := Id.run do
@@ -102,7 +103,7 @@ def stage1Index (input : ByteArray) : Stage1Result := Id.run do
   return { indices := out, unclosedString := st.inString }
 
 /-- Reference byte-by-byte Stage 1 structural indexer with global backslash-escape tracking
-    (exact specification of upstream `simdjson` Stage 1 and `_simdjson_stage1_lut`). -/
+    (exact specification of our promoted AArch64 Stage 1 kernel). -/
 def stage1IndexGlobal (input : ByteArray) : Stage1Result := Id.run do
   let mut st : Stage1State := {}
   let mut out : Array Nat := #[]
@@ -121,6 +122,25 @@ def stage1BlockStep (bytes : Fin 64 → UInt8) (st0 : Stage1State) : BitVec 64 �
       let mask' := if emit then acc.1 ||| (1#64 <<< i.val) else acc.1
       (mask', st'))
     (0#64, st0)
+
+/-- 64-bit backslash bitmask of a 64-byte block: bit `i` is `1` iff `bytes i == 0x5c` (`'\\'`). -/
+def blockBsMask (bytes : Fin 64 → UInt8) : BitVec 64 :=
+  (List.finRange 64).foldl
+    (fun (acc : BitVec 64) (i : Fin 64) =>
+      if bytes i == 0x5c then acc ||| (1#64 <<< i.val) else acc)
+    0#64
+
+/-- The `b`-th 64-bit word of the per-block backslash bitmap of `input`:
+    bit `j` (`0 ≤ j < 64`) is `1` iff `64 * b + j < input.size` and `input[64 * b + j] == '\\'`. -/
+def bsBitmapWord (input : ByteArray) (b : Nat) : BitVec 64 :=
+  blockBsMask (fun j => if h : 64 * b + j.val < input.size then input.get! (64 * b + j.val) else 0x20)
+
+/-- Byte offset of the first 64-byte block of `input` that contains a backslash (`'\\'`),
+    or `0xffffffffffffffff` (`-1`) if `input` contains no backslash. -/
+def firstBsBlockOffset (input : ByteArray) : BitVec 64 :=
+  match (List.range input.size).find? (fun i => input.get! i == 0x5c) with
+  | some i => BitVec.ofNat 64 (64 * (i / 64))
+  | none   => BitVec.ofInt 64 (-1)
 
 /-- Pack `Stage1State` into the 3-bit state word used by `_simdjson_stage1_block`:
     bit 0 = `escaped`, bit 1 = `inString`, bit 2 = `prevWasScalar`. -/

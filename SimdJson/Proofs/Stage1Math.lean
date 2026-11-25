@@ -201,7 +201,7 @@ def stage1BlockMath (bytes : Fin 64 → UInt8) (st0 : Stage1State) : BitVec 64 �
   let ps : BitVec 64 := if st0.prevWasScalar then 1#64 else 0#64
   let scalarStarts := scalars &&& ~~~((scalars <<< 1) ||| ps)
   let nextPrevScalar := scalars.getLsbD 63
-  let structurals := (op &&& ~~~inStr) ||| (realQ &&& inStr) ||| scalarStarts
+  let structurals := (op &&& ~~~inStr) ||| realQ ||| scalarStarts
   (structurals, { inString := nextInStr, escaped := nextEsc, prevWasScalar := nextPrevScalar })
 
 /-- Helper: running `stage1BlockStep` for the first `k` bytes (`0 ≤ k ≤ 64`). -/
@@ -266,7 +266,7 @@ theorem stage1BlockMath_eq_stage1BlockStep (bytes : Fin 64 → UInt8) (st0 : Sta
   let ps : BitVec 64 := if st0.prevWasScalar then 1#64 else 0#64
   let scalarStarts := scalars &&& ~~~((scalars <<< 1) ||| ps)
   let nextPrevScalar := scalars.getLsbD 63
-  let structurals := (op &&& ~~~inStr) ||| (realQ &&& inStr) ||| scalarStarts
+  let structurals := (op &&& ~~~inStr) ||| realQ ||| scalarStarts
   change (structurals, ({ inString := nextInStr, escaped := nextEsc, prevWasScalar := nextPrevScalar } : Stage1State)) = _
   have hsep : ∀ (j : Nat) (hj : j < 64),
       sep.getLsbD j = (isWhitespace (bytes ⟨j, hj⟩) || isStructuralOp (bytes ⟨j, hj⟩)) := by
@@ -338,7 +338,7 @@ theorem stage1BlockMath_eq_stage1BlockStep (bytes : Fin 64 → UInt8) (st0 : Sta
           cases st0.prevWasScalar <;> simp [BitVec.getLsbD_one]
       have hstruct_k : structurals.getLsbD k =
           ((op.getLsbD k && !inStr.getLsbD k) ||
-           (realQ.getLsbD k && inStr.getLsbD k) ||
+           realQ.getLsbD k ||
            scalarStarts.getLsbD k) := by
         simp only [structurals, BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not,
           decide_eq_true hk64, Bool.true_and]
@@ -1562,5 +1562,193 @@ theorem klRun_append_spaces (bs : List UInt8) (k : Nat) :
         rw [hnot _ (by decide), dfa_foldl_err]
         try decide
   exact decide_eq_decide.mpr (hsp _ k)
+
+/-! ## Part 4: 3-Mode Optimization Math (Nobs Dual-Nibble, 2-Mask Stage 1A, SWAR Popcount) -/
+
+/-- Low-nibble LUT with bit 7 set on every entry (`v26` in the 3-mode kernel). -/
+def lowTblNobs (n : BitVec 8) : BitVec 8 := lowTbl n ||| 0x80#8
+
+/-- High-nibble LUT with bit 7 set on lanes 8..15 (`v27` in the 3-mode kernel). -/
+def highTblNobs (n : BitVec 8) : BitVec 8 :=
+  if n >= 8#8 then 0x80#8 else highTbl n
+
+/-- Combined 8-bit class byte `cls(b)`: bits `0..6` match `dualNibbleCls b`, bit 7 is non-ASCII. -/
+def dualNibbleClsNobs (b : BitVec 8) : BitVec 8 :=
+  lowTblNobs (b &&& 0x0f#8) &&& highTblNobs (b >>> 4)
+
+/-- 2-mask M1 predicate (`op | quote`): `CMTST cls, #0x3c`. -/
+def clsM1Nobs (b : BitVec 8) : Bool := (dualNibbleClsNobs b &&& 0x3c#8) != 0#8
+
+/-- Exact classification over all 256 byte values for `dualNibbleClsNobs`:
+    bits `0..6` match `dualNibbleCls`, bit 7 detects non-ASCII, bit 6 detects backslash,
+    and `0x3c` gives `op | quote`. -/
+theorem dualNibbleNobs_exact (b : UInt8) :
+    (dualNibbleClsNobs b.toBitVec &&& 0x1f#8 != 0#8) = clsM0 b.toBitVec ∧
+    (dualNibbleClsNobs b.toBitVec &&& 0x5c#8 != 0#8) = clsM1 b.toBitVec ∧
+    (dualNibbleClsNobs b.toBitVec &&& 0x60#8 != 0#8) = clsM2 b.toBitVec ∧
+    clsM1Nobs b.toBitVec = (isStructuralOp b || (b == 0x22)) ∧
+    (clsM0 b.toBitVec && clsM1Nobs b.toBitVec) = isStructuralOp b ∧
+    (clsM1Nobs b.toBitVec && !clsM0 b.toBitVec) = (b == 0x22) ∧
+    (dualNibbleClsNobs b.toBitVec &&& 0x80#8 != 0#8) = (0x80 ≤ b) ∧
+    (dualNibbleClsNobs b.toBitVec &&& 0x40#8 != 0#8) = (b == 0x5c) := by
+  have h : ∀ x : BitVec 8,
+      (dualNibbleClsNobs x &&& 0x1f#8 != 0#8) = clsM0 x ∧
+      (dualNibbleClsNobs x &&& 0x5c#8 != 0#8) = clsM1 x ∧
+      (dualNibbleClsNobs x &&& 0x60#8 != 0#8) = clsM2 x ∧
+      clsM1Nobs x = (isStructuralOp ⟨x⟩ || (⟨x⟩ == (0x22 : UInt8))) ∧
+      (clsM0 x && clsM1Nobs x) = isStructuralOp ⟨x⟩ ∧
+      (clsM1Nobs x && !clsM0 x) = (⟨x⟩ == (0x22 : UInt8)) ∧
+      (dualNibbleClsNobs x &&& 0x80#8 != 0#8) = ((0x80 : UInt8) ≤ ⟨x⟩) ∧
+      (dualNibbleClsNobs x &&& 0x40#8 != 0#8) = (⟨x⟩ == (0x5c : UInt8)) := by
+    decide
+  exact h b.toBitVec
+
+/-- 2-mask Stage 1A block math (used when `st0.escaped = false` and no byte is `0x5c`). -/
+def stage1BlockMath2Mask (bytes : Fin 64 → UInt8) (st0 : Stage1State) : BitVec 64 × Stage1State :=
+  let m0    := packBits64 (fun i => clsM0 (bytes i).toBitVec)
+  let m1    := packBits64 (fun i => clsM1Nobs (bytes i).toBitVec)
+  let op    := m0 &&& m1
+  let realQ := m1 &&& ~~~m0
+  let (inStr, nextInStr) := computeInString realQ st0.inString
+  let scalarMask   := ~~~(inStr ||| realQ ||| m0)
+  let prevScalar   := if st0.prevWasScalar then 1#64 else 0#64
+  let scalarStarts := scalarMask &&& ~~~((scalarMask <<< 1) ||| prevScalar)
+  let nextScalar   := scalarMask.getLsbD 63
+  let mask         := (op &&& ~~~inStr) ||| realQ ||| scalarStarts
+  (mask, { escaped := false, inString := nextInStr, prevWasScalar := nextScalar })
+
+/-- When `st0.escaped = false` and the block contains no backslash (`0x5c`), 2-mask Stage 1A
+    produces the exact same structural mask and next state as `stage1BlockStep`! -/
+theorem stage1BlockMath2Mask_eq_stage1BlockStep (bytes : Fin 64 → UInt8) (st0 : Stage1State)
+    (hesc : st0.escaped = false) (hnobs : ∀ i : Fin 64, bytes i ≠ 0x5c) :
+    stage1BlockMath2Mask bytes st0 = stage1BlockStep bytes st0 := by
+  rw [← stage1BlockMath_eq_stage1BlockStep]
+  unfold stage1BlockMath2Mask stage1BlockMath
+  have hm_op :
+      (packBits64 (fun i => clsM0 (bytes i).toBitVec) &&&
+        packBits64 (fun i => clsM1Nobs (bytes i).toBitVec)) =
+      (packBits64 (fun i => clsM0 (bytes i).toBitVec) &&&
+        packBits64 (fun i => clsM1 (bytes i).toBitVec)) := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [BitVec.getLsbD_and, getLsbD_packBits64, hk, ↓reduceDIte]
+    have h1 := (dualNibbleNobs_exact (bytes ⟨k, hk⟩)).2.2.2.2.1
+    have h2 := (dualNibble_exact (bytes ⟨k, hk⟩)).2.1
+    rw [h1, h2]
+  have hbs0 :
+      (packBits64 (fun i => clsM2 (bytes i).toBitVec) &&&
+        packBits64 (fun i => clsM1 (bytes i).toBitVec)) = 0#64 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [BitVec.getLsbD_and, getLsbD_packBits64, hk, ↓reduceDIte, BitVec.getLsbD_zero]
+    have h := (dualNibble_exact (bytes ⟨k, hk⟩)).2.2.1
+    rw [h]
+    exact beq_false_of_ne (hnobs ⟨k, hk⟩)
+  have hesc0 : findEscaped 0#64 false = (0#64, false) := by decide
+  have hm_rq :
+      (packBits64 (fun i => clsM1Nobs (bytes i).toBitVec) &&&
+        ~~~packBits64 (fun i => clsM0 (bytes i).toBitVec)) =
+      ((packBits64 (fun i => clsM2 (bytes i).toBitVec) &&&
+        ~~~packBits64 (fun i => clsM1 (bytes i).toBitVec)) &&& ~~~0#64) := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, getLsbD_packBits64, hk, ↓reduceDIte,
+      BitVec.getLsbD_zero, Bool.not_false, Bool.and_true, decide_true, Bool.true_and]
+    have h1 := (dualNibbleNobs_exact (bytes ⟨k, hk⟩)).2.2.2.2.2.1
+    have h2 := (dualNibble_exact (bytes ⟨k, hk⟩)).2.2.2
+    rw [h1, h2]
+  simp only [hesc, hbs0, hesc0, hm_op, hm_rq]
+
+/-- 9-op scalar SWAR per-byte popcount (`asm/stage1.S` Stage 1B). -/
+def swarBytePopcnt (x : BitVec 64) : BitVec 64 :=
+  let a := x - ((x >>> 1) &&& 0x5555555555555555#64)
+  let b := (a &&& 0x3333333333333333#64) + ((a >>> 2) &&& 0x3333333333333333#64)
+  (b + (b >>> 4)) &&& 0x0f0f0f0f0f0f0f0f#64
+
+private def swarBytePopcnt8 (b : BitVec 8) : BitVec 8 :=
+  let a := b - ((b >>> 1) &&& 0x55#8)
+  let c := (a &&& 0x33#8) + ((a >>> 2) &&& 0x33#8)
+  (c + (c >>> 4)) &&& 0x0f#8
+
+private theorem swarBytePopcnt8_eq (b : BitVec 8) :
+    swarBytePopcnt8 b = BitVec.ofNat 8 (bytePopcnt b) := by
+  revert b; decide
+
+private theorem getByte8_swarBytePopcnt_eq_8 (x : BitVec 64) (k : Fin 8) :
+    getByte8 (swarBytePopcnt x) k = swarBytePopcnt8 (getByte8 x k) := by
+  rcases k with ⟨k, hk⟩
+  have hcases : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 ∨ k = 5 ∨ k = 6 ∨ k = 7 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    (simp only [getByte8, swarBytePopcnt, swarBytePopcnt8]; bv_decide)
+
+/-- Each byte `k` of `swarBytePopcnt x` equals `bytePopcnt (getByte8 x k)`. -/
+theorem getByte8_swarBytePopcnt (x : BitVec 64) (k : Fin 8) :
+    getByte8 (swarBytePopcnt x) k = BitVec.ofNat 8 (bytePopcnt (getByte8 x k)) := by
+  rw [getByte8_swarBytePopcnt_eq_8, swarBytePopcnt8_eq]
+
+private theorem eq_packBytes8_of_bytes (y : BitVec 64) (c0 c1 c2 c3 c4 c5 c6 c7 : BitVec 8)
+    (h0 : y.extractLsb' 0 8 = c0) (h1 : (y >>> 8).extractLsb' 0 8 = c1)
+    (h2 : (y >>> 16).extractLsb' 0 8 = c2) (h3 : (y >>> 24).extractLsb' 0 8 = c3)
+    (h4 : (y >>> 32).extractLsb' 0 8 = c4) (h5 : (y >>> 40).extractLsb' 0 8 = c5)
+    (h6 : (y >>> 48).extractLsb' 0 8 = c6) (h7 : (y >>> 56).extractLsb' 0 8 = c7) :
+    y = packBytes8 c0 c1 c2 c3 c4 c5 c6 c7 := by
+  unfold packBytes8
+  bv_decide
+
+/-- `swarBytePopcnt x` equals `packBytes8` of the 8 per-byte popcounts (same output as `cnt.8b`). -/
+theorem swarBytePopcnt_eq_packBytes8 (x : BitVec 64) :
+    swarBytePopcnt x =
+      packBytes8
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 0)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 1)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 2)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 3)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 4)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 5)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 6)))
+        (BitVec.ofNat 8 (bytePopcnt (getByte8 x 7))) :=
+  eq_packBytes8_of_bytes _ _ _ _ _ _ _ _ _
+    (getByte8_swarBytePopcnt x 0) (getByte8_swarBytePopcnt x 1)
+    (getByte8_swarBytePopcnt x 2) (getByte8_swarBytePopcnt x 3)
+    (getByte8_swarBytePopcnt x 4) (getByte8_swarBytePopcnt x 5)
+    (getByte8_swarBytePopcnt x 6) (getByte8_swarBytePopcnt x 7)
+
+/-! ## Backslash Bitmask Lemmas -/
+
+/-- `blockBsMask bytes` equals `packBits64 (fun i => bytes i == 0x5c)`. -/
+theorem blockBsMask_eq_packBits64 (bytes : Fin 64 → UInt8) :
+    blockBsMask bytes = packBits64 (fun i => bytes i == 0x5c) := rfl
+
+/-- The 3-mask backslash bitmask `m2 &&& m1` equals `blockBsMask bytes`. -/
+theorem m2_and_m1_eq_blockBsMask (bytes : Fin 64 → UInt8) :
+    (packBits64 (fun i => clsM2 (bytes i).toBitVec) &&&
+     packBits64 (fun i => clsM1 (bytes i).toBitVec)) = blockBsMask bytes := by
+  rw [blockBsMask_eq_packBits64]
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  simp only [BitVec.getLsbD_and, getLsbD_packBits64, hk]
+  exact (dualNibble_exact (bytes ⟨k, hk⟩)).2.2.1
+
+/-- When a 64-byte block has no backslashes, its `blockBsMask` is `0#64`. -/
+theorem blockBsMask_eq_zero_of_nobs (bytes : Fin 64 → UInt8)
+    (hnobs : ∀ i : Fin 64, bytes i ≠ 0x5c) :
+    blockBsMask bytes = 0#64 := by
+  rw [blockBsMask_eq_packBits64]
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  simp only [getLsbD_packBits64, hk, BitVec.getLsbD_zero]
+  exact beq_false_of_ne (hnobs ⟨k, hk⟩)
+
+/-- `blockBsMask bytes = 0#64` iff no byte in `bytes` is `'\\'`. -/
+theorem blockBsMask_eq_zero_iff (bytes : Fin 64 → UInt8) :
+    blockBsMask bytes = 0#64 ↔ ∀ i : Fin 64, bytes i ≠ 0x5c := by
+  constructor
+  · intro h i
+    have hb := congrArg (fun v => v.getLsbD i.val) h
+    rw [blockBsMask_eq_packBits64, getLsbD_packBits64 _ i.val i.isLt, BitVec.getLsbD_zero] at hb
+    intro heq
+    rw [heq] at hb
+    cases hb
+  · exact blockBsMask_eq_zero_of_nobs bytes
 
 end SimdJson.Proofs.Stage1Math

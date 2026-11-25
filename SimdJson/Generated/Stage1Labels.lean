@@ -9,31 +9,54 @@ file to shift literal offsets inside block proofs after the code layout changes.
 namespace SimdJson.Generated.Stage1Labels
 
 /-- Number of 32-bit instruction words in `.text`. -/
-abbrev wordCount : Nat := 430
+abbrev wordCount : Nat := 1230
 
 abbrev simdjson_stage1_lut : BitVec 64 := 0x0#64
-abbrev setup_consts : BitVec 64 := 0x64#64
-abbrev main_loop : BitVec 64 := 0x150#64
-abbrev process_block : BitVec 64 := 0x158#64
-abbrev stage1a_after_nibbles : BitVec 64 := 0x19c#64
-abbrev stage1b : BitVec 64 := 0x2dc#64
-abbrev flatten_fast : BitVec 64 := 0x2f4#64
-abbrev flatten_done : BitVec 64 := 0x3b8#64
-abbrev tail_check : BitVec 64 := 0x3cc#64
-abbrev tail_copy : BitVec 64 := 0x3e4#64
-abbrev tail_copy_done : BitVec 64 := 0x3f4#64
-abbrev finish : BitVec 64 := 0x408#64
-abbrev epilogue : BitVec 64 := 0x428#64
-abbrev ret_unclosed : BitVec 64 := 0x458#64
-abbrev ret_utf8_err : BitVec 64 := 0x460#64
-abbrev flatten_dense : BitVec 64 := 0x468#64
-abbrev utf8_slow : BitVec 64 := 0x5a0#64
+abbrev main_loop : BitVec 64 := 0x1a0#64
+abbrev process_nobs : BitVec 64 := 0x1a8#64
+abbrev nobs_2mask : BitVec 64 := 0x21c#64
+abbrev nobs_flatten_fast : BitVec 64 := 0x308#64
+abbrev nobs_flatten_done : BitVec 64 := 0x3cc#64
+abbrev tail_check_nobs : BitVec 64 := 0x3dc#64
+abbrev tail_copy_nobs : BitVec 64 := 0x3f4#64
+abbrev nobs_flatten_dense : BitVec 64 := 0x420#64
+abbrev nobs_slow : BitVec 64 := 0x54c#64
+abbrev enter_utf8_nobs : BitVec 64 := 0x5bc#64
+abbrev utf8_nobs_loop : BitVec 64 := 0x5e0#64
+abbrev process_utf8_nobs : BitVec 64 := 0x5e8#64
+abbrev utf8_nobs_do_utf8 : BitVec 64 := 0x608#64
+abbrev utf8_nobs_done : BitVec 64 := 0x8ec#64
+abbrev tail_check_utf8 : BitVec 64 := 0x904#64
+abbrev tail_copy_utf8 : BitVec 64 := 0x91c#64
+abbrev utf8_to_mode0 : BitVec 64 := 0x940#64
+abbrev utf8_flatten_gt8 : BitVec 64 := 0x974#64
+abbrev utf8_flatten_dense : BitVec 64 := 0xa4c#64
+abbrev utf8_switch_to_bs : BitVec 64 := 0xb78#64
+abbrev bs_loop : BitVec 64 := 0xbe0#64
+abbrev process_bs : BitVec 64 := 0xbe8#64
+abbrev bs_after_nibbles : BitVec 64 := 0xc2c#64
+abbrev bs_3mask : BitVec 64 := 0xc5c#64
+abbrev bs_flatten_done : BitVec 64 := 0xe80#64
+abbrev tail_check_bs : BitVec 64 := 0xe9c#64
+abbrev tail_copy_bs : BitVec 64 := 0xeb4#64
+abbrev bs_to_mode0 : BitVec 64 := 0xed8#64
+abbrev bs_flatten_dense : BitVec 64 := 0xef8#64
+abbrev bs_utf8_slow : BitVec 64 := 0x1024#64
+abbrev drain_ring_sync : BitVec 64 := 0x1140#64
+abbrev drain_ring : BitVec 64 := 0x1174#64
+abbrev drain_loop : BitVec 64 := 0x1178#64
+abbrev finish : BitVec 64 := 0x12cc#64
+abbrev epilogue : BitVec 64 := 0x12f0#64
+abbrev ret_zero : BitVec 64 := 0x1320#64
+abbrev ret_unclosed : BitVec 64 := 0x1328#64
+abbrev ret_utf8_err : BitVec 64 := 0x1330#64
 
 -- `nop` padding immediately before a label (read by `renumber_offsets.py`, which
 -- does not count it as part of the preceding block):
--- padding_before utf8_slow 12
+-- padding_before nobs_flatten_dense 8
+-- padding_before utf8_nobs_loop 8
 
 /-- One past the last instruction. -/
-abbrev code_end : BitVec 64 := 0x6b8#64
+abbrev code_end : BitVec 64 := 0x1338#64
 
 end SimdJson.Generated.Stage1Labels

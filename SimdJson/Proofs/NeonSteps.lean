@@ -382,6 +382,13 @@ private theorem dup2d_val (x : BitVec 64) :
   simp only [ProofLib.mapLanes, ProofLib.laneMask, Nat.reduceMul]
   bv_decide
 
+private theorem dup4s_val (x : BitVec 64) :
+    mapSimdLanes true 32 0#128 (fun _ => (x.zeroExtend 128) &&& ((1#128 <<< 32) - 1#128)) =
+      splat32 (x.truncate 32) := by
+  rw [ProofLib.mapSimdLanes_true_32]
+  simp only [ProofLib.mapLanes, ProofLib.laneMask, splat32, Nat.reduceMul]
+  bv_decide
+
 private theorem insD1_val (old : BitVec 128) (x : BitVec 64) :
     (old &&& ~~~(((1#128 <<< 64) - 1#128) <<< (1 * 64))) |||
       (((x.zeroExtend 128) &&& ((1#128 <<< 64) - 1#128)) <<< (1 * 64)) = x ++ lane64 old 0 := by
@@ -441,6 +448,15 @@ theorem exec_dup2d (svc : State → State) (rn rd : BitVec 5) (s : State) :
   rw [h]
   exact congrArg (fun v => (s.writeVReg128 rd v).advancePC) (dup2d_val _)
 
+/-- `dup.4s vd, wn`. -/
+theorem exec_dup4s (svc : State → State) (rn rd : BitVec 5) (s : State) :
+    execInstWithSvc svc (.simdInsDup true false 0b00100#5 0b0001#4 rn rd) s =
+      (s.writeVReg128 rd (splat32 ((s.readReg64 (Reg.fromZRBits rn)).truncate 32))).advancePC := by
+  have h : execInstWithSvc svc (.simdInsDup true false 0b00100#5 0b0001#4 rn rd) s =
+      (s.writeVReg128 rd (mapSimdLanes true 32 0#128 (fun _ => ((s.readReg64 (Reg.fromZRBits rn)).zeroExtend 128) &&& ((1#128 <<< 32) - 1#128)))).advancePC := rfl
+  rw [h]
+  exact congrArg (fun v => (s.writeVReg128 rd v).advancePC) (dup4s_val _)
+
 /-- `ins vd.d[1], xn`. -/
 theorem exec_insD1 (svc : State → State) (rn rd : BitVec 5) (s : State) :
     execInstWithSvc svc (.simdInsDup true false 0b11000#5 0b0011#4 rn rd) s =
@@ -472,6 +488,11 @@ theorem exec_fmovXD (svc : State → State) (rn rd : BitVec 5) (s : State) :
       (s.writeReg64 (Reg.fromZRBits rd) ((s.readVReg128 rn).truncate 64)).advancePC := rfl
   rw [h]
   exact congrArg (fun v => (s.writeReg64 (Reg.fromZRBits rd) v).advancePC) ((lane64_zero _).symm)
+
+/-- `fmov wd, sn`. -/
+theorem exec_fmovWS (svc : State → State) (rn rd : BitVec 5) (s : State) :
+    execInstWithSvc svc (.fmovGprVec false 0#2 0#2 6#3 rn rd) s =
+      (s.writeReg64 (Reg.fromZRBits rd) ((lane32 (s.readVReg128 rn) 0).zeroExtend 64)).advancePC := rfl
 
 /-- `umov xd, vn.d[1]`. -/
 theorem exec_umovD1 (svc : State → State) (rn rd : BitVec 5) (s : State) :
@@ -627,6 +648,18 @@ theorem step_dup2d {prog : Program} {target_pc : BitVec 64}
     SepWP prog target_pc s P post oom :=
   step_neon_vreg hpc hrun hfetch (fun svc => exec_dup2d svc rn rd s) hexec hnext
 
+/-- `SepWP` step for `dup.4s vd, wn`. -/
+theorem step_dup4s {prog : Program} {target_pc : BitVec 64}
+    {s s' : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
+    {pc : BitVec 64} {rn rd : BitVec 5}
+    (hpc : s.pc = pc)
+    (hrun : s.status = .Running)
+    (hfetch : prog.fetch pc = some (.simdInsDup true false 0b00100#5 0b0001#4 rn rd))
+    (hexec : (s.writeVReg128 rd (splat32 ((s.readReg64 (Reg.fromZRBits rn)).truncate 32))).setPC (pc + 4#64) = s')
+    (hnext : SepWP prog target_pc s' P post oom) :
+    SepWP prog target_pc s P post oom :=
+  step_neon_vreg hpc hrun hfetch (fun svc => exec_dup4s svc rn rd s) hexec hnext
+
 /-- `SepWP` step for `ins vd.d[1], xn`. -/
 theorem step_insD1 {prog : Program} {target_pc : BitVec 64}
     {s s' : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
@@ -674,6 +707,18 @@ theorem step_fmovXD {prog : Program} {target_pc : BitVec 64}
     (hnext : SepWP prog target_pc s' P post oom) :
     SepWP prog target_pc s P post oom :=
   step_neon_greg hpc hrun hfetch (fun svc => exec_fmovXD svc rn rd s) hexec hnext
+
+/-- `SepWP` step for `fmov wd, sn`. -/
+theorem step_fmovWS {prog : Program} {target_pc : BitVec 64}
+    {s s' : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
+    {pc : BitVec 64} {rn rd : BitVec 5}
+    (hpc : s.pc = pc)
+    (hrun : s.status = .Running)
+    (hfetch : prog.fetch pc = some (.fmovGprVec false 0#2 0#2 6#3 rn rd))
+    (hexec : (s.writeReg64 (Reg.fromZRBits rd) ((lane32 (s.readVReg128 rn) 0).zeroExtend 64)).setPC (pc + 4#64) = s')
+    (hnext : SepWP prog target_pc s' P post oom) :
+    SepWP prog target_pc s P post oom :=
+  step_neon_greg hpc hrun hfetch (fun svc => exec_fmovWS svc rn rd s) hexec hnext
 
 /-- `SepWP` step for `umov xd, vn.d[1]`. -/
 theorem step_umovD1 {prog : Program} {target_pc : BitVec 64}

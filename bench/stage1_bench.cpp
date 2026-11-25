@@ -75,7 +75,10 @@ static int64_t ref_stage1(const uint8_t *buf, size_t n, std::vector<uint32_t> &o
         else if (b == '\\') escaped = true;
         bool real_q = (b == '"') && !cur_esc;
         if (in_string) {
-            if (real_q) in_string = false;
+            if (real_q) {
+                out.push_back((uint32_t)i);   // closing quotes are indexed too
+                in_string = false;
+            }
             prev_scalar = false;
         } else {
             if (real_q) {
@@ -268,7 +271,172 @@ int main() {
         }
     }
 
-    // 3. Random differential fuzzing (5000 docs)
+    // 2b. Stress tests for 64B boundaries, <4-block ring drains, Mode 0/1/2 switches, and bidir8
+    // Lengths 0..320 across Mode 0 (ASCII/dense), Mode 1 (backslash), Mode 2 (UTF-8 sparse & dense)
+    for (size_t len = 0; len <= 320; len++) {
+        // Pure Mode 0 dense (every byte structural)
+        verify_doc("len_dense_m0", std::string(len, ','));
+        // Pure Mode 0 sparse
+        std::string m0_sparse(len, ' ');
+        for (size_t i = 0; i < len; i += 7) m0_sparse[i] = (i % 14 == 0) ? '{' : 'x';
+        verify_doc("len_sparse_m0", m0_sparse);
+        // Mode 1 (backslash at byte 0)
+        if (len > 0) {
+            std::string m1_s = m0_sparse;
+            m1_s[0] = '\\';
+            verify_doc("len_m1_b0", m1_s);
+            std::string m1_d(len, ',');
+            m1_d[0] = '\\';
+            verify_doc("len_m1_dense", m1_d);
+        }
+        // Mode 2 (valid 2B UTF-8 "\xc2\xa2" at byte 0, sparse <=8 and dense >8)
+        if (len >= 2) {
+            std::string m2_s(len, ' ');
+            m2_s[0] = '\xc2'; m2_s[1] = '\xa2';
+            for (size_t i = 8; i < len; i += 19) m2_s[i] = ',';
+            verify_doc("len_m2_sparse", m2_s);
+            std::string m2_d(len, ',');
+            m2_d[0] = '\xc2'; m2_d[1] = '\xa2';
+            verify_doc("len_m2_dense", m2_d);
+        }
+    }
+
+    // Mode 0 -> Mode 1 switches at every block boundary (blocks 0..6 and tail),
+    // including backslash runs straddling 64B boundaries before '"'
+    for (size_t blk = 0; blk <= 6; blk++) {
+        for (size_t tail : {0ul, 1ul, 17ul, 63ul}) {
+            size_t total = (blk + 1) * 64 + tail;
+            for (size_t pos : {blk * 64, blk * 64 + 31, blk * 64 + 63}) {
+                for (int nbs = 1; nbs <= 4; nbs++) {
+                    std::string s(total, ' ');
+                    // Put some Mode 0 structurals before switch
+                    for (size_t i = 0; i < blk * 64; i += 13) s[i] = ',';
+                    if (pos >= (size_t)nbs && pos + 1 < total) {
+                        s[pos - nbs] = '"';
+                        for (int k = 0; k < nbs; k++) s[pos - nbs + 1 + k] = '\\';
+                        if (pos + 1 < total) s[pos + 1] = '"';
+                        if (pos + 5 < total) s[pos + 5] = '"';
+                    }
+                    verify_doc("m0_to_m1_bsrun", s);
+                }
+            }
+        }
+    }
+
+    // Mode 0 -> Mode 2 switches at every block boundary (valid & invalid UTF-8 crossing 64B)
+    for (size_t blk = 0; blk <= 6; blk++) {
+        for (size_t delta : {0ul, 1ul, 61ul, 62ul, 63ul}) {
+            size_t off = blk * 64 + delta;
+            for (const auto &c : utf8_cases) {
+                std::string prefix(off, ' ');
+                for (size_t i = 0; i < off; i += 9) prefix[i] = ',';
+                verify_doc("m0_to_m2_eof", prefix + c);
+                verify_doc("m0_to_m2_tail", prefix + c + std::string(70, ' ') + "{\"k\":1}");
+                verify_doc("m0_to_m2_dense", prefix + c + std::string(130, ','));
+            }
+        }
+    }
+
+    // Mode 2 -> Mode 1 switches at every (k1 < k2) block pair, including:
+    // - valid UTF-8 before/crossing/after the switch
+    // - invalid UTF-8 before, on, or after the switch block
+    // - truncated UTF-8 at end of k2-1 followed by backslash in k2
+    // - Mode 1 ASCII blocks -> second UTF-8 block (testing v11=#64 <-> #0x0d restore!)
+    for (size_t k1 = 0; k1 <= 5; k1++) {
+        for (size_t k2 = k1 + 1; k2 <= 6; k2++) {
+            for (size_t tail : {0ul, 5ul, 63ul}) {
+                size_t total = (k2 + 2) * 64 + tail;
+                // Case A: valid UTF-8 in k1, backslash in k2, ASCII in k2+1
+                {
+                    std::string s(total, ' ');
+                    s[k1 * 64 + 2] = '\xc2'; s[k1 * 64 + 3] = '\xa2';
+                    s[k2 * 64 + 1] = '"'; s[k2 * 64 + 2] = '\\'; s[k2 * 64 + 3] = '"'; s[k2 * 64 + 4] = '"';
+                    verify_doc("m2_to_m1_valid", s);
+                }
+                // Case B: valid 3B UTF-8 straddling boundary into k2 (byte 62,63 of k2-1 -> byte 0 of k2) + backslash in k2
+                {
+                    std::string s(total, ' ');
+                    s[k1 * 64] = '\xc2'; s[k1 * 64 + 1] = '\xa2';
+                    size_t bnd = k2 * 64;
+                    s[bnd - 2] = '\xe2'; s[bnd - 1] = '\x82'; s[bnd] = '\xac';
+                    s[bnd + 5] = '\\';
+                    verify_doc("m2_to_m1_cross_valid", s);
+                }
+                // Case C: truncated UTF-8 at byte 63 of k2-1 + backslash in k2 (MUST return -2!)
+                {
+                    std::string s(total, ' ');
+                    s[k1 * 64] = '\xc2'; s[k1 * 64 + 1] = '\xa2';
+                    s[k2 * 64 - 1] = '\xc2';
+                    s[k2 * 64 + 5] = '\\';
+                    verify_doc("m2_to_m1_cross_trunc", s);
+                }
+                // Case D: invalid UTF-8 in k1 (before switch) + backslash in k2 (MUST preserve error -2!)
+                {
+                    std::string s(total, ' ');
+                    s[k1 * 64 + 4] = '\xed'; s[k1 * 64 + 5] = '\xa0'; s[k1 * 64 + 6] = '\x80';
+                    s[k2 * 64 + 4] = '\\';
+                    verify_doc("m2_to_m1_err_before", s);
+                }
+                // Case E: valid UTF-8 in k1, backslash + invalid UTF-8 in k2
+                {
+                    std::string s(total, ' ');
+                    s[k1 * 64] = '\xc2'; s[k1 * 64 + 1] = '\xa2';
+                    s[k2 * 64 + 1] = '\\';
+                    s[k2 * 64 + 10] = '\xf4'; s[k2 * 64 + 11] = '\x90'; s[k2 * 64 + 12] = '\x80'; s[k2 * 64 + 13] = '\x80';
+                    verify_doc("m2_to_m1_err_on", s);
+                }
+                // Case F: Mode 2 -> Mode 1 -> ASCII block -> UTF-8 block -> ASCII block -> truncated UTF-8 at EOF
+                {
+                    std::string s(total + 192, ' ');
+                    s[k1 * 64] = '\xc2'; s[k1 * 64 + 1] = '\xa2';
+                    s[k2 * 64] = '\\';
+                    // k2+1 is pure ASCII with structurals
+                    for (size_t j = 0; j < 64; j += 5) s[(k2 + 1) * 64 + j] = ',';
+                    // k2+2 has valid UTF-8 + dense structurals
+                    s[(k2 + 2) * 64] = '\xf0'; s[(k2 + 2) * 64 + 1] = '\x9f'; s[(k2 + 2) * 64 + 2] = '\x9a'; s[(k2 + 2) * 64 + 3] = '\x80';
+                    for (size_t j = 4; j < 64; j++) s[(k2 + 2) * 64 + j] = ',';
+                    verify_doc("m2_to_m1_roundtrip_ok", s);
+                    // Now append truncated 2B lead at very end
+                    s.push_back('\xc2');
+                    verify_doc("m2_to_m1_roundtrip_trunc", s);
+                }
+            }
+        }
+    }
+
+    // Mode 2 bidir8 boundary: exact structural counts 0..16, 32, 62 inside a UTF-8 block
+    for (int cnt = 0; cnt <= 16; cnt++) {
+        // Test with 1..5 blocks total (ring empty, partly full, full)
+        for (size_t pre_blks = 0; pre_blks <= 4; pre_blks++) {
+            std::string s(pre_blks * 64 + 64, ' ');
+            size_t base = pre_blks * 64;
+            // Put valid 2B UTF-8 at bytes 0..1 of the target block (not a structural inside quotes)
+            s[0] = '"'; s[1] = '\xc2'; s[2] = '\xa2'; s[3] = '"';
+            // Actually place UTF-8 inside a string in block 0, and target block has exact `cnt` commas
+            if (pre_blks > 0) {
+                for (int k = 0; k < cnt; k++) s[base + (k * 3) % 64] = ',';
+                verify_doc("bidir8_spread", s);
+                std::string s_lo = std::string(pre_blks * 64, ' ') + std::string(64, ' ');
+                s_lo[0] = '"'; s_lo[1] = '\xc2'; s_lo[2] = '\xa2'; s_lo[3] = '"';
+                for (int k = 0; k < cnt; k++) s_lo[base + k] = ',';
+                verify_doc("bidir8_low", s_lo);
+                std::string s_hi = std::string(pre_blks * 64, ' ') + std::string(64, ' ');
+                s_hi[0] = '"'; s_hi[1] = '\xc2'; s_hi[2] = '\xa2'; s_hi[3] = '"';
+                for (int k = 0; k < cnt; k++) s_hi[base + 63 - k] = ',';
+                verify_doc("bidir8_high", s_hi);
+            }
+        }
+    }
+
+    // Unclosed string + invalid UTF-8 error precedence (must return -2, never -1)
+    for (size_t pre = 0; pre <= 300; pre += 37) {
+        verify_doc("err_prec_m2", std::string(pre, ' ') + "\"\xc2\xa2\x80");
+        verify_doc("err_prec_m1", std::string(pre, ' ') + "\"\\x\x80");
+        verify_doc("err_prec_trunc_eof", std::string(pre, ' ') + "\"\xc2");
+        verify_doc("err_prec_m1_trunc_eof", std::string(pre, ' ') + "\"\\\xc2");
+    }
+
+    // 3. Random differential fuzzing (10000 docs, up to 600 bytes)
     uint64_t rng = 0x123456789abcdef0ULL;
     auto next_rng = [&]() {
         uint64_t z = (rng += 0x9e3779b97f4a7c15ULL);
@@ -277,12 +445,29 @@ int main() {
         return z ^ (z >> 31);
     };
     const char *ascii_pool = "\\\"{}[]:, \t\n\ra012";
-    for (int t = 0; t < 5000; t++) {
-        size_t len = next_rng() % 300;
-        std::string s(len, ' ');
-        for (size_t i = 0; i < len; i++) {
-            if (t < 3000) s[i] = ascii_pool[next_rng() & 15];
-            else s[i] = (char)(next_rng() & 0xff);
+    const char *nobs_pool  = "\"\"{}[]:, \t\n\ra012";
+    const char *valid_u8[] = {"\xc2\xa2", "\xe2\x82\xac", "\xf0\x9f\x9a\x80"};
+    for (int t = 0; t < 10000; t++) {
+        size_t len = next_rng() % 600;
+        std::string s;
+        s.reserve(len + 4);
+        if (t < 3000) {
+            s.resize(len);
+            for (size_t i = 0; i < len; i++) s[i] = ascii_pool[next_rng() & 15];
+        } else if (t < 6000) {
+            // Valid UTF-8 + occasional backslashes + mode switches!
+            bool allow_bs = (t >= 4500);
+            while (s.size() < len) {
+                uint64_t r = next_rng();
+                if ((r & 7) == 0 && s.size() + 4 <= len) {
+                    s += valid_u8[(r >> 3) % 3];
+                } else {
+                    s.push_back((allow_bs ? ascii_pool : nobs_pool)[(r >> 3) & 15]);
+                }
+            }
+        } else {
+            s.resize(len);
+            for (size_t i = 0; i < len; i++) s[i] = (char)(next_rng() & 0xff);
         }
         verify_doc("fuzz", s);
     }

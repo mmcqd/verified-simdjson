@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Regenerate the three Stage 1B block proofs and splice them into FlattenAsm.lean.
+"""Regenerate all 4 Stage 1B flatten site proofs and splice them into FlattenAsm.lean.
 
-  regen.py            rewrite SimdJson/Proofs/FlattenAsm.lean in place
-  regen.py --check    only report whether the file is up to date (exit 1 if not)
-  regen.py --print dense|fast|disp    print one generated theorem to stdout
+  regen.py                   rewrite SimdJson/Proofs/FlattenAsm.lean in place
+  regen.py --check           only report whether the file is up to date (exit 1 if not)
+  regen.py --print <target>  print one generated theorem to stdout
+                             targets: nobs_dense | nobs_fast | nobs |
+                                      bs_dense | bs_fast | bs |
+                                      utf8_dense | utf8_fast | utf8 | drain
 
-Spliced regions: the `gen_decodes stage1Tree stage1 [...]` line, and each of the three
-theorems from its doc comment to the end of its proof (the last indented line before the
-next top-level declaration).
+Spliced regions: the `gen_decodes stage1Tree stage1 [...]` line, and the block between
+`/- BEGIN GENERATED FLATTEN SPECS -/` and `/- END GENERATED FLATTEN SPECS -/`.
 """
 import re
 import sys
@@ -17,50 +19,72 @@ import gen_dense
 import gen_disp
 import gen_fast
 
-GENS = {"dense": gen_dense, "fast": gen_fast, "disp": gen_disp}
+BEGIN_DECODES = "/- BEGIN GENERATED DECODES -/"
+END_DECODES = "/- END GENERATED DECODES -/"
+BEGIN_MARKER = "/- BEGIN GENERATED FLATTEN SPECS -/"
+END_MARKER = "/- END GENERATED FLATTEN SPECS -/"
+
+TARGETS = [
+    ("nobs_dense", lambda: gen_dense.theorem(common.SITES["nobs"])),
+    ("nobs_fast",  lambda: gen_fast.theorem(common.SITES["nobs"])),
+    ("nobs",       lambda: gen_disp.theorem(common.SITES["nobs"])),
+    ("bs_dense",   lambda: gen_dense.theorem(common.SITES["bs"])),
+    ("bs_fast",    lambda: gen_fast.theorem(common.SITES["bs"])),
+    ("bs",         lambda: gen_disp.theorem(common.SITES["bs"])),
+    ("utf8_dense", lambda: gen_dense.theorem(common.SITES["utf8"])),
+    ("utf8_fast",  lambda: gen_fast.theorem(common.SITES["utf8"])),
+    ("utf8",       lambda: gen_disp.theorem(common.SITES["utf8"])),
+    ("drain",      lambda: gen_dense.theorem(common.SITES["drain"])),
+]
+TARGET_MAP = dict(TARGETS)
 
 
-def decodes_line():
-    L = common.LABELS
-    return ("gen_decodes stage1Tree stage1 "
-            f"[0x{L['stage1b']:x} → 0x{gen_fast.SYM_C[0]:x}, "
-            f"0x{L['flatten_dense']:x} → 0x{gen_dense.LAST:x}]")
+def decodes_block():
+    S = common.SITES
+    site_ranges = [
+        [(S["nobs"]["disp_addr"], S["nobs"]["fast_addr"] + 0xc0),
+         (S["nobs"]["dense_addr"], gen_dense.last_addr(S["nobs"]["dense_addr"], False, True))],
+        [(S["utf8"]["disp_addr"], gen_dense.last_addr(S["utf8"]["dense_addr"], False, True))],
+        [(S["bs"]["disp_addr"], S["bs"]["fast_addr"] + 0xc0),
+         (S["bs"]["dense_addr"], gen_dense.last_addr(S["bs"]["dense_addr"], False, True))],
+        [(S["drain"]["dense_addr"], gen_dense.last_addr(S["drain"]["dense_addr"], True, False))],
+    ]
+    lines = [BEGIN_DECODES]
+    for rs in site_ranges:
+        for a, b in rs:
+            lines.append("set_option maxRecDepth 100000 in")
+            lines.append(f"gen_decodes stage1Tree stage1 [0x{a:x} → 0x{b:x}]")
+    lines.append(END_DECODES)
+    return "\n".join(lines)
 
 
-def splice(src, mod):
-    lines = src.split("\n")
-    decl = [i for i, l in enumerate(lines) if l.startswith(f"theorem {mod.NAME} ")]
-    if len(decl) != 1:
-        raise SystemExit(f"expected exactly one `theorem {mod.NAME}`, found {len(decl)}")
-    start = decl[0]
-    # include the doc comment directly above the theorem
-    j = start - 1
-    while j >= 0 and not lines[j].startswith("/--") and lines[j].strip() and lines[j][0] == " ":
-        j -= 1
-    if j >= 0 and lines[j].startswith("/--"):
-        start = j
-    # the proof ends at the last non-blank line before the next column-0 line
-    end = decl[0] + 1
-    while end < len(lines) and (not lines[end] or lines[end][0] == " "):
-        end += 1
-    while not lines[end - 1].strip():
-        end -= 1
-    return "\n".join(lines[:start] + mod.theorem().rstrip("\n").split("\n") + lines[end:])
+def all_theorems():
+    return "\n".join(fn().rstrip("\n") for _, fn in TARGETS)
 
 
 def regenerate(src):
-    src, n = re.subn(r"^gen_decodes stage1Tree stage1 \[.*\]$", decodes_line(), src, flags=re.M)
+    pat_dec = re.compile(
+        re.escape(BEGIN_DECODES) + r".*?" + re.escape(END_DECODES),
+        flags=re.S,
+    )
+    src, n = pat_dec.subn(decodes_block(), src)
     if n != 1:
-        raise SystemExit("expected exactly one `gen_decodes stage1Tree stage1 [...]` line")
-    for mod in GENS.values():
-        src = splice(src, mod)
+        raise SystemExit(f"expected exactly one {BEGIN_DECODES} ... {END_DECODES} block")
+    pat = re.compile(
+        re.escape(BEGIN_MARKER) + r".*?" + re.escape(END_MARKER),
+        flags=re.S,
+    )
+    replacement = f"{BEGIN_MARKER}\n\n{all_theorems()}\n\n{END_MARKER}"
+    src, m = pat.subn(replacement, src)
+    if m != 1:
+        raise SystemExit(f"expected exactly one {BEGIN_MARKER} ... {END_MARKER} block")
     return src
 
 
 def main():
     args = sys.argv[1:]
-    if args[:1] == ["--print"] and len(args) == 2 and args[1] in GENS:
-        sys.stdout.write(GENS[args[1]].theorem())
+    if args[:1] == ["--print"] and len(args) == 2 and args[1] in TARGET_MAP:
+        sys.stdout.write(TARGET_MAP[args[1]]())
         return
     if args not in ([], ["--check"]):
         raise SystemExit(__doc__)

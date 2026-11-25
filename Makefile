@@ -43,7 +43,10 @@ $(BUILD)/stage1_bench: $(BUILD)/stage1.o $(BUILD)/stage1_lut.o bench/stage1_benc
 stage1: $(BUILD)/stage1_bench
 	./$(BUILD)/stage1_bench
 
-extract: $(BUILD)/smoke.o $(BUILD)/stage1_block.o $(BUILD)/stage1.o
+$(BUILD)/stage2.o: asm/stage2.S | $(BUILD)
+	$(CC) $(ARCH_FLAGS) -c $< -o $@
+
+extract: $(BUILD)/smoke.o $(BUILD)/stage1_block.o $(BUILD)/stage1.o $(BUILD)/stage2.o
 	python3 scripts/extract_macho_text.py $(BUILD)/smoke.o \
 		--out SimdJson/Generated/SmokeCode.lean \
 		--namespace SimdJson.Generated \
@@ -61,6 +64,15 @@ extract: $(BUILD)/smoke.o $(BUILD)/stage1_block.o $(BUILD)/stage1.o
 	python3 scripts/gen_labels.py $(BUILD)/stage1.o \
 		--out SimdJson/Generated/Stage1Labels.lean \
 		--namespace SimdJson.Generated.Stage1Labels
+	python3 scripts/extract_macho_text.py $(BUILD)/stage2.o \
+		--out SimdJson/Generated/Stage2Code.lean \
+		--namespace SimdJson.Generated \
+		--def-name stage2Words
+	@if [ -f SimdJson/Generated/Stage2Labels.lean ]; then \
+		cp SimdJson/Generated/Stage2Labels.lean $(BUILD)/Stage2Labels.prev.lean; fi
+	python3 scripts/gen_labels.py $(BUILD)/stage2.o \
+		--out SimdJson/Generated/Stage2Labels.lean \
+		--namespace SimdJson.Generated.Stage2Labels
 
 # After `make extract` changed the code layout: shift the literal offsets inside the block
 # proofs (dry run; use `make renumber APPLY=--apply` to rewrite the files).
