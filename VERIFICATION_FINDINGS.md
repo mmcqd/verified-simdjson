@@ -1,0 +1,113 @@
+# Bugs found by trying to verify
+
+A running record of defects in the kernels (and in code around them) that were found because of
+the verification effort: by writing a specification and testing the kernel against it, by pinning
+down a theorem's preconditions, or by a proof that would not go through. Each entry says what was
+wrong, how it showed up, and what was done. Newest first.
+
+Bugs found by ordinary testing during optimisation are listed separately at the end.
+
+## Stage 2 (`asm/stage2.S`)
+
+### S2-2. Out-of-bounds reads and writes on a truncated document with JSON-looking padding
+
+- **Found** 2026-11-25, while fixing the memory contract of the Stage 2 theorem
+  (`SimdJson/Proofs/Stage2Statement.lean`) and working out what a refinement proof would need to
+  know about index reads past the last real index.
+- **What was wrong.** The 8 sentinel index entries after Stage 1's indices held `len`, so every
+  index read past the end landed on the first padding byte. The ABI lets the 64 padding bytes
+  hold anything. The array/object openers and the slow string path check for "past the limit";
+  the number and literal handlers do not. With the document `[` and padding
+  `true,true,true,…` (also `1,1,…`, `null,…`, `-1,…`, `1.5,…`, `9,…`) the kernel accepted the
+  padding as further array elements, consumed two sentinels per element, ran past the 8
+  sentinels and past the tape, and read and wrote out of bounds.
+- **How it showed up.** Reasoning about the invariant predicted it; `scripts/spec/guard_check.cpp`
+  (every region placed against `PROT_NONE` guard pages at exactly the contract's size) then
+  faulted on it. The earlier guard runs had passed because they padded with one repeated byte.
+- **Why earlier tests missed it.** Every test padded with a single repeated byte (or spaces), and
+  a lone `t` or `1` followed by itself is not a value followed by a comma.
+- **Fix** (commit `749c50e`). The sentinels now hold `idx[0]`. A container is only entered when
+  that byte is `[` or `{`, so a read past the limit yields an opener, which the existing checks
+  reject. No instruction was added to any loop; interleaved A/B over 16 files: +0.1% (noise).
+- **Regression test.** `guard_check LISTFILE prefixes`: every prefix of every input under 38
+  padding patterns; 6.8 million guarded runs without a fault.
+
+### S2-1. Exponents of 19 or more digits: accumulator wraps, `1e1000000000000000000000` accepted as `+0.0`
+
+- **Found** 2026-11-25, by the first run of the kernel against the statement of the Stage 2
+  theorem (`scripts/spec/check_json_spec.py tape stage2 numfuzz`), which compares the kernel's
+  tape with `(parseJson input).bind toDom`.
+- **What was wrong.** When the kernel was promoted, the table of powers of ten as integers moved
+  from `tables[1024..)` to `tables[13232..)` (to make room for powers of ten as doubles, which
+  removed an instruction the ISA model could not decode). Two loads of the exponent clamp
+  `10^15` kept the old offset and read the bit pattern of `double(10^15)` instead (about
+  `4.8e18` as an integer). The exponent accumulator could then exceed 64 bits and wrap.
+- **Effect.** Documents containing a number whose exponent has 19 or more significant digits
+  could be accepted with the wrong value (36 of 6,000 number-fuzz cases; e.g.
+  `1e1000000000000000000000` → `+0.0`, where the correct result is rejection as infinite).
+- **Why earlier tests missed it.** `domtest` (83 cases) and `domcheck` (30,000 fuzz documents,
+  bit-for-bit against `simdjson::dom`) contain no exponent that long.
+- **Fix** (commit `076ced7`). Both loads read `pow10_u64[15]`.
+- **Regression test.** The number-focused fuzz generator includes huge exponents; 15,000 cases
+  over three seeds now agree, and the Lean number rule agrees with Python's `float()` on all.
+
+## Stage 1 (`asm/stage1.S`)
+
+### S1-1. Inputs of 2 GiB or more are not safe (documented limit was 4 GiB)
+
+- **Found** 2026-11-25, while porting the Stage 1 proof to the promoted kernel: the lemmas about
+  Mode 2's bitmap address (`mode2_x26_asr3_add32` and friends in `Stage1Final.lean`) are only
+  true below `2^31`.
+- **What is wrong.** In Mode 2 the kernel keeps the block offset `64 n - 256` in a 32-bit
+  register, sign-extends it (`sxtw`) and derives the address of the block's bitmap word from it
+  (`add x9, x9, x26, asr #3`). From offset `2^31 + 256` on the sign extension is negative and the
+  bitmap store goes to the wrong address. The header still promised `len < 2^32`.
+- **Resolution.** Not fixed in the kernel: the precondition is now `len < 2^31`, in the theorem
+  (`Call.WellFormed.size_lt_2GiB`) and in `include/verified_simdjson.h`. Lifting the limit would
+  need 64-bit offset arithmetic in Mode 2.
+
+## Around the kernels
+
+### A-3. `JsonNumber` could not tell `10` from `10e0` (specification gap)
+
+- **Found** 2026-11-25, writing `toDom`: `simdjson::dom` and the kernel store `10` as an integer
+  and `10e0`, `1.0e1`, `10.0` as doubles, but the reference spec kept only the value
+  `mantissa · 10^exponent`, in which the two are the same number. Any statement relating
+  `parseJson` to the tape would have been false on such inputs.
+- **Fix** (commit `fbe6e45`). `JsonNumber.integral` records "written with neither fraction nor
+  exponent".
+
+### A-2. `simdjson_stage1` wrapper called the five-argument kernel with four arguments
+
+- **Found** 2026-11-25, auditing the ABI for the new Stage 1 theorem (the fifth argument `extra`
+  appears in `AtEntry`). The C convenience wrapper in `asm/stage1_lut.c` and the prototype in
+  the header still had four parameters, so the kernel read a garbage `extra` pointer and wrote
+  the backslash bitmap through it.
+- **Fix** (commit `dc5609b`). Header and wrapper follow the five-argument ABI.
+
+### A-1. Lab harness added closing quotes that Stage 1 already emits
+
+- **Found** 2026-11-25, running the kernel against the tape-format spec: `s2lab dump` and
+  `s2lab check` reported a Stage 1 mismatch on every input containing a string, because
+  `prepare()` in `bench/exp2/s2_main.cpp` still appended closing-quote indices by hand.
+- **Fix** (commit `076ced7`).
+
+## Earlier, in the Stage 2 prototypes (before the kernel was promoted)
+
+Recorded from the session history of 2026-11-23; these were fixed in the prototypes of the time
+(`bench/exp2/cand_c3.cpp`, `cand_c4.cpp`, `asm/exp2/k2.S`), before any commit, so there are no
+commit references.
+
+- **P-2. `k2`: wrong digit count in the number path** (a shift by the wrong amount), found by
+  the Lean spec check (`check_json_spec.py kernel`); after the fix `k2` agreed with the spec on
+  the conformance suite and 500,000 fuzz inputs.
+- **P-1. `c3` / `c4`: integers of exactly 16 digits, and of 33 or more digits, parsed wrongly**
+  in the number fast path; two separate bugs, both found by the first run of the Lean spec check
+  against the prototypes.
+
+## Found by testing, not by verification
+
+- **T-1. One-byte document `{` with padding byte `"`** (2026-11-25, found by the string stress
+  test `s2lab strtest`): Stage 2 treated the padding as a key and copied about 4 GB. Fixed with a
+  bounds check on the slow string path. Same family as S2-2 (trusting what lies past the last
+  index), which the stress test did not reach because it varied only the padding *byte*.
