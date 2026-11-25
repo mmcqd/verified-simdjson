@@ -106,6 +106,28 @@ Bugs found by ordinary testing during optimisation are listed separately at the 
   `prepare()` in `bench/exp2/s2_main.cpp` still appended closing-quote indices by hand.
 - **Fix** (commit `076ced7`).
 
+## Checked and found correct (no change made)
+
+Places where a proof had to look hard and the kernel turned out right; recorded so nobody
+"fixes" them.
+
+- **N-1. Eisel–Lemire for negative exponents** (2026-11-25, `SimdJson/Proofs/Float/`). The
+  tabulated reciprocal power of five is rounded *up*, so the exact product can lie just below
+  the computed `hi:lo`; the kernel never tests for that. When the product lands exactly on an
+  even 54-bit value with `lo = 0`, the true truncation is one less (and at `2^53` the binade
+  drops), yet the rounding still comes out right. The published Eisel–Lemire argument does not
+  cover this case; the proof here does.
+- **N-2. Two float checks are stricter than necessary** (same proof): the tie tests use
+  `lo ≤ 1` where `lo = 0` would do, and the inline path's midpoint test ignores bit 0 of `hi`
+  when the product has 128 bits. Both only send a few more numbers to the slower routine;
+  neither affects a result.
+- **S-1. The escape loop reads past the closing quote's position without comparing**
+  (2026-11-25, `SimdJson/Model/Stage2String.lean`): the escaped character and the hex digits of
+  `\uXXXX` are read before any bounds check. Safe because Stage 1 never indexes an escaped
+  quote, so the byte before a closing quote is never an unpaired backslash, and any other byte
+  read at or past the end is not a valid escape or hex digit. Stated as
+  `SlowStringCorrectStatement` (tested on 71,000 cases; proof pending).
+
 ## Earlier, in the Stage 2 prototypes (before the kernel was promoted)
 
 Recorded from the session history of 2026-11-23; these were fixed in the prototypes of the time
