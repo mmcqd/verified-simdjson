@@ -2,6 +2,7 @@
 """Test the Linux executable exe/simdjson against the verified pipeline's reference output.
 
     python3 -I scripts/exe_check.py TAPELIST [TAPELIST ...]
+    python3 -I scripts/exe_check.py --run-only LIST [LIST ...]     (run only; one input path per line)
 
 Each TAPELIST (written by scripts/spec/check_json_spec.py `tape stage2 ...`) has lines
 `INPUT TAPE STRBUF` (the pipeline accepted INPUT; TAPE holds its tape words and STRBUF its
@@ -42,7 +43,12 @@ def strings_of(tape, strbuf):
 
 def main():
     entries = []
-    for lf in sys.argv[1:]:
+    run_only = len(sys.argv) > 1 and sys.argv[1] == "--run-only"
+    if run_only:
+        # every line of the list is an input path; run the program and leave the results in OUT
+        for lf in sys.argv[2:]:
+            entries += [[line.strip(), "-", "-"] for line in open(lf) if line.strip()]
+    for lf in ([] if run_only else sys.argv[1:]):
         for line in open(lf):
             parts = line.split()
             if len(parts) == 3:
@@ -65,6 +71,9 @@ def main():
               % (EXE, OUT, OUT, listfile))
     cmd += ["debian:bookworm", "sh", "-c", script]
     subprocess.run(cmd, check=True, timeout=1200)
+    if run_only:
+        print("exe_check: ran %d inputs; results in %s" % (len(entries), OUT))
+        return
     bad = 0
     accepted = 0
     for k, (path, tape_path, strbuf_path) in enumerate(entries):
