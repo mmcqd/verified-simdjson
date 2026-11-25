@@ -4,7 +4,7 @@ ARCH_FLAGS := -arch arm64 -mcpu=native
 BUILD := build
 SIMDJSON_PREFIX := $(shell brew --prefix simdjson 2>/dev/null || echo /opt/homebrew/opt/simdjson)
 
-.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean
+.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check
 
 all: smoke stage1-block stage1 extract
 
@@ -92,3 +92,22 @@ baseline: $(BUILD)/simdjson_baseline
 
 clean:
 	rm -rf $(BUILD)
+
+# ---- the whole parser as one Linux executable -------------------------------------------------
+# asm/simdjson.S is generated (and committed): both kernels, their tables and the program around
+# them in one assembly file. `make exe` assembles it and wraps the bytes in a static ELF.
+gen-exe:
+	python3 scripts/gen_exe.py
+
+$(BUILD)/exe/simdjson: asm/simdjson.S scripts/mkelf.py scripts/gen_exe.py | $(BUILD)
+	mkdir -p $(BUILD)/exe
+	$(CC) -arch arm64 -c asm/simdjson.S -o $(BUILD)/exe/simdjson.o
+	python3 scripts/mkelf.py $(BUILD)/exe/simdjson.o $@
+
+exe: $(BUILD)/exe/simdjson
+
+# Needs Docker with the image debian:bookworm, and the tape lists written by
+# scripts/spec/check_json_spec.py (`tape stage2 ...`).
+exe-check: $(BUILD)/exe/simdjson
+	python3 -I scripts/exe_check.py $(wildcard build/spec_check_*/tapelist.txt)
+

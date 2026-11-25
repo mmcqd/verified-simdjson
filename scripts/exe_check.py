@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Test the Linux executable build/exe/simdjson against the verified pipeline's reference output.
+
+    python3 -I scripts/exe_check.py TAPELIST [TAPELIST ...]
+
+Each TAPELIST (written by scripts/spec/check_json_spec.py `tape stage2 ...`) has lines
+`INPUT TAPE STRBUF` (the pipeline accepted INPUT; TAPE holds its tape words and STRBUF its
+string buffer) or `INPUT - -` (rejected). The executable is run on every INPUT inside a Linux
+container (Docker, image debian:bookworm, which must already be present), and must
+
+  * exit 1 with empty stdout exactly when the pipeline rejected, and otherwise exit 0 with
+  * stdout = [u64 nwords][u64 nstr][tape][string buffer], where nwords and the tape equal the
+    reference, nstr = 3 * len + 64, and every string the tape refers to has the same bytes in
+    both string buffers (bytes of the buffer that no string occupies are unspecified).
+
+Hard limits: the container run is killed after 20 minutes; progress is the count of result files.
+"""
+import os
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXE = os.path.join(ROOT, "build", "exe", "simdjson")
+OUT = os.path.join(ROOT, "build", "exe", "out")
+
+
+def strings_of(tape, strbuf):
+    """(offset, bytes) of every string entry of the tape."""
+    out = []
+    i = 0
+    while i < len(tape):
+        w = tape[i]
+        tag = w >> 56
+        if tag == ord('"'):
+            off = w & ((1 << 56) - 1)
+            (n,) = struct.unpack_from("<I", strbuf, off)
+            out.append((off, strbuf[off:off + 4 + n + 1]))
+        i += 2 if tag in (ord("l"), ord("u"), ord("d")) else 1
+    return out
+
+
+def main():
+    entries = []
+    for lf in sys.argv[1:]:
+        for line in open(lf):
+            parts = line.split()
+            if len(parts) == 3:
+                entries.append(parts)
+    os.makedirs(OUT, exist_ok=True)
+    for f in os.listdir(OUT):
+        os.unlink(os.path.join(OUT, f))
+    listfile = os.path.join(OUT, "list.txt")
+    with open(listfile, "w") as f:
+        f.write("".join(e[0] + "\n" for e in entries))
+    entries = [[os.path.join(ROOT, x) if x != "-" else x for x in e] for e in entries]
+    with open(listfile, "w") as f:
+        f.write("".join(e[0] + "\n" for e in entries))
+    mounts = {ROOT} | {os.path.dirname(e[0]) for e in entries if not e[0].startswith(ROOT + "/")}
+    cmd = ["docker", "run", "--rm"]
+    for m in sorted(mounts):
+        cmd += ["-v", "%s:%s" % (m, m)]
+    script = ('k=0; while IFS= read -r f; do %s < "$f" > %s/$k.bin; echo $? > %s/$k.rc; k=$((k+1)); done < %s'
+              % (EXE, OUT, OUT, listfile))
+    cmd += ["debian:bookworm", "sh", "-c", script]
+    subprocess.run(cmd, check=True, timeout=1200)
+    bad = 0
+    accepted = 0
+    for k, (path, tape_path, strbuf_path) in enumerate(entries):
+        rc = int(open(os.path.join(OUT, "%d.rc" % k)).read())
+        got = open(os.path.join(OUT, "%d.bin" % k), "rb").read()
+        size = os.path.getsize(path)
+        problem = None
+        if tape_path == "-":
+            if rc != 1 or got:
+                problem = "pipeline rejects; exe exit %d, %d bytes" % (rc, len(got))
+        else:
+            accepted += 1
+            ref_tape = open(tape_path, "rb").read()
+            ref_str = open(strbuf_path, "rb").read()
+            n = len(ref_tape) // 8
+            if rc != 0:
+                problem = "pipeline accepts; exe exit %d" % rc
+            elif len(got) != 16 + 8 * n + 3 * size + 64:
+                problem = "length %d, expected %d" % (len(got), 16 + 8 * n + 3 * size + 64)
+            else:
+                nwords, nstr = struct.unpack_from("<QQ", got, 0)
+                tape = got[16:16 + 8 * n]
+                strbuf = got[16 + 8 * n:]
+                if (nwords, nstr) != (n, 3 * size + 64):
+                    problem = "header (%d, %d)" % (nwords, nstr)
+                elif tape != ref_tape:
+                    problem = "tape differs"
+                else:
+                    words = struct.unpack("<%dQ" % n, tape)
+                    if strings_of(words, strbuf) != strings_of(words, ref_str):
+                        problem = "a string differs"
+        if problem:
+            bad += 1
+            if bad <= 10:
+                print("MISMATCH %s: %s" % (path, problem))
+    print("exe_check: %d inputs (%d accepted), %d mismatches" % (len(entries), accepted, bad))
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()
