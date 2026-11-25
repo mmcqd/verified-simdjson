@@ -59,26 +59,23 @@ static void prepare(Doc &d, const std::string &raw, uint8_t pad) {
   memcpy(d.buf.data(), raw.data(), d.len);
   d.idx.assign(d.len + 16 + 8, 0);
   d.s1 = simdjson_stage1(d.buf.data(), d.len, d.idx.data());
-  d.n = d.s1 > 0 ? (size_t)d.s1 : 0;
-  for (size_t k = 0; k < 8; k++) d.idx[d.n + k] = (uint32_t)d.len;
+  size_t nfull = d.s1 > 0 ? (size_t)d.s1 : 0;
   // Reference pass for the extended Stage 1 outputs.
   d.bsmask.assign(d.len / 64 + 2, 0);
   bool any_bs = false, ctrl = false;
   for (size_t k = 0; k < d.len; k++)
     if (d.buf[k] == '\\') { d.bsmask[k >> 6] |= 1ull << (k & 63); any_bs = true; }
-  d.idxq.clear();
-  for (size_t k = 0; k < d.n; k++) {
-    uint32_t p = d.idx[k];
-    d.idxq.push_back(p);
-    if (d.buf[p] == '"') {
-      size_t q = p + 1;
-      while (q < d.len && d.buf[q] != '"') {
-        if (d.buf[q] < 0x20) ctrl = true;
-        q += (d.buf[q] == '\\') ? 2 : 1;
-      }
-      d.idxq.push_back((uint32_t)q);
-    }
+  // Stage 1 (asm/stage1.S) indexes opening AND closing quotes: that is `idxq`, what k3 consumes.
+  // The older candidates take the index without closing quotes (`idx`), so drop the entry after
+  // every opening quote (inside a string Stage 1 emits nothing but the closing quote).
+  d.idxq.assign(d.idx.begin(), d.idx.begin() + (std::ptrdiff_t)nfull);
+  d.n = 0;
+  for (size_t k = 0; k < nfull; k++) {
+    uint32_t p = d.idxq[k];
+    d.idx[d.n++] = p;
+    if (d.buf[p] == '"') k++;                 // skip its closing quote
   }
+  for (size_t k = 0; k < 8; k++) d.idx[d.n + k] = (uint32_t)d.len;
   size_t nq = d.idxq.size();
   for (size_t k = 0; k < 8; k++) d.idxq.push_back((uint32_t)d.len);
   d.ext.idxq = d.idxq.data();

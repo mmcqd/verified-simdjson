@@ -2142,7 +2142,7 @@ Disassembly of `stage2.o`:
       2004: aa1303ed     	mov	x13, x19
       2008: 9e670184     	fmov	d4, x12
       200c: d280000c     	mov	x12, #0x0               ; =0
-      2010: f9423cee     	ldr	x14, [x7, #0x478]
+      2010: f95a14ee     	ldr	x14, [x7, #0x3428]
       2014: eb01027f     	cmp	x19, x1
       2018: 54000162     	b.hs	0x2044 <.Lng_end_exp_val>
       201c: 3940026a     	ldrb	w10, [x19]
@@ -2316,7 +2316,7 @@ Disassembly of `stage2.o`:
       2298: 721e797f     	tst	w11, #0xfffffffd
       229c: 9a931673     	cinc	x19, x19, eq
       22a0: d280001a     	mov	x26, #0x0               ; =0
-      22a4: f9423cfb     	ldr	x27, [x7, #0x478]
+      22a4: f95a14fb     	ldr	x27, [x7, #0x3428]
       22a8: eb01027f     	cmp	x19, x1
       22ac: 54000162     	b.hs	0x22d8 <.Lfloat_exact_fallback+0x164>
       22b0: 3940026a     	ldrb	w10, [x19]
@@ -4716,7 +4716,7 @@ def stage2Words : List (BitVec 32) := [
   0xaa1303ed#32,
   0x9e670184#32,
   0xd280000c#32,
-  0xf9423cee#32,
+  0xf95a14ee#32,
   0xeb01027f#32,
   0x54000162#32,
   0x3940026a#32,
@@ -4881,7 +4881,7 @@ def stage2Words : List (BitVec 32) := [
   0x721e797f#32,
   0x9a931673#32,
   0xd280001a#32,
-  0xf9423cfb#32,
+  0xf95a14fb#32,
   0xeb01027f#32,
   0x54000162#32,
   0x3940026a#32,

@@ -1383,7 +1383,7 @@ _simdjson_stage2_k3:
     mov     x13, x19                    // first exp digit
     fmov    d4, x12                     // park exp_neg
     mov     x12, #0                     // exp_abs (clamped at 10^15)
-    ldr     x14, [x7, #1144]            // 10^15
+    ldr     x14, [x7, #13352]           // 10^15 as uint64 (pow10_u64[15])
 51: cmp     x19, x1
     b.hs    .Lng_end_exp_val
     ldrb    w10, [x19]
@@ -1587,7 +1587,7 @@ _simdjson_stage2_k3:
     tst     w11, #0xfffffffd
     cinc    x19, x19, eq
     mov     x26, #0                     // exp_abs
-    ldr     x27, [x7, #1144]            // 10^15 clamp
+    ldr     x27, [x7, #13352]           // 10^15 clamp, as uint64 (pow10_u64[15])
 40: cmp     x19, x1
     b.hs    42f
     ldrb    w10, [x19]
