@@ -1,4 +1,4 @@
-import SimdJson.Model.Stage2String
+import SimdJson.Model.Stage2StringBound
 /-!
 Test driver for the kernel's escape decoding as transcribed in `SimdJson/Model/Stage2String.lean`:
 does `SlowStringCorrectStatement` hold?
@@ -42,6 +42,10 @@ def checkInput (input : ByteArray) (name : String) : IO (Nat × Nat × Nat) := d
           if got != want then
             bad := bad + 1
             if bad ≤ 5 then IO.println s!"WRONG {name} j={j} p={p} q={q} bs={b}: got {repr got} want {repr want}"
+          -- `SlowStringBoundedStatement`: no backslash lookup past `q`
+          if !slowSegIn inp (bufByte inp pad) q (2 * inp.bytes.size + 8) (p + 1) (firstBackslash inp b) then
+            bad := bad + 1
+            if bad ≤ 5 then IO.println s!"LOOKUP PAST THE QUOTE {name} j={j} p={p} q={q} bs={b}"
   pure (n, ok, bad)
 
 def alphabet : Array UInt8 :=
