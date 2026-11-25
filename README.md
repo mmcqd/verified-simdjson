@@ -14,7 +14,35 @@ around them with an end-to-end theorem.
 
 ## What is proved
 
-### The executable
+### The main theorem
+
+`exe/simdjson` parses JSON correctly (`SimdJson/Main.lean`):
+
+```lean
+theorem simdjson_parses_json (text : List UInt8) (short : text.length < 2 ^ 31) :
+    let run := EveryRun (stdin := text) (memory := 25 * text.length + 2 ^ 21)
+    (∀ value, IsJson text value → run (Prints value)) ∧
+    ((¬ ∃ value, IsJson text value) → run Rejects)
+```
+
+Take any text shorter than 2 GiB and run the executable on it with 25 bytes of memory per byte
+of text, plus 2 MiB. If the text is JSON with value `value`, the run prints `value`; if it is
+not, the run rejects it. The four definitions are in the same file:
+
+* `IsJson text value`: `text` is a JSON text by the grammar of RFC 8259, and `value` is what it
+  denotes, as `simdjson::dom` holds values (a text with an integer outside `[-2^63, 2^64)`, or a
+  number that rounds to an infinity, has no value in this sense and is rejected);
+* `EveryRun stdin memory ending`: whenever Linux starts the file in any valid way with that
+  standard input and at least that much memory, the process terminates normally, writes nothing
+  to standard error, and its exit status and standard output are as `ending` says;
+* `Prints value`: exit status `0`, and standard output decodes to `value`;
+* `Rejects`: exit status `1`, and nothing on standard output.
+
+With it: `simdjson_round_trip` (print any well-formed value as JSON, run the executable on the
+text, and it prints the value back) and `simdjson_refuses_long_text` (2 GiB or more: exit
+status `2`).
+
+### The executable, in full
 
 `exe/simdjson` is a static Linux AArch64 program: both kernels, their tables and about a hundred
 instructions around them (`asm/simdjson.S`, built by `make exe`). It reads a text from standard
