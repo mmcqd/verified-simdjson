@@ -9,6 +9,7 @@ import SimdJson.Proofs.Stage2ObjLit
 import SimdJson.Proofs.Stage2Start
 import SimdJson.Proofs.Stage2NumRoutines
 import SimdJson.Proofs.Stage2NumGeneric
+import SimdJson.Proofs.Stage2ObjNumber
 import SimdJson.Proofs.Pipeline
 import SimdJson.Proofs.Stage1Rejects
 
@@ -23,9 +24,9 @@ still open, as hypotheses of one theorem:
 * `StringSlowStatement` — the routine `.Lstring_slow` (its no-escape half is proved);
 * `FallbackRoutineStatement` — the exact decimal-to-double fallback (its front half is proved);
   the Eisel–Lemire routine and the generic number parser are proved from it;
-* `ArrNumberStatement`, `ObjNumberStatement` — the two number handlers.
+* `ArrNumberStatement` — the array number handler (the object one is proved).
 
-When those four are proved, `stage2_correct_from_open` gives the Stage 2 theorem and
+When those three are proved, `stage2_correct_from_open` gives the Stage 2 theorem and
 `pipeline_from_open` the statement about both kernels, with no further work.
 -/
 
@@ -33,23 +34,23 @@ namespace SimdJson.Stage2
 
 open SimdJson.Proofs
 
-/-- **Stage 2 is correct, given the four statements still open.** -/
+/-- **Stage 2 is correct, given the three statements still open.** -/
 theorem stage2_correct_from_open (hSlow : StringSlowStatement) (hFb : FallbackRoutineStatement)
-    (hArrNumber : ArrNumberStatement) (hObjNumber : ObjNumberStatement) :
-    Stage2CorrectStatement :=
+    (hArrNumber : ArrNumberStatement) : Stage2CorrectStatement :=
+  have hEl : ElRoutineStatement := el_routine hFb
+  have hGen : GenericRoutineStatement := generic_routine hEl hFb
   stage2_correct_of_parts
     (stage2_refines arr_bad hArrNumber (arr_string hSlow) arr_literal arr_open_array
       (arr_open_object hSlow)
-      obj_bad hObjNumber (obj_string hSlow) (obj_literal hSlow) obj_open_array
+      obj_bad (obj_number hSlow hEl hGen) (obj_string hSlow) (obj_literal hSlow) obj_open_array
       (obj_open_object hSlow)
       arr_cont (obj_cont hSlow) arr_close obj_close doc_end
-      (stage2_start hSlow (generic_routine (el_routine hFb) hFb)))
+      (stage2_start hSlow hGen))
     model_correct SimdJson.Model.Stage2.run_result
 
-/-- **The two kernels together, given the same four statements.** -/
+/-- **The two kernels together, given the same three statements.** -/
 theorem pipeline_from_open (hSlow : StringSlowStatement) (hFb : FallbackRoutineStatement)
-    (hArrNumber : ArrNumberStatement) (hObjNumber : ObjNumberStatement) :
-    SimdJson.Pipeline.PipelineStatement :=
-  SimdJson.Pipeline.pipeline_correct (stage2_correct_from_open hSlow hFb hArrNumber hObjNumber)
+    (hArrNumber : ArrNumberStatement) : SimdJson.Pipeline.PipelineStatement :=
+  SimdJson.Pipeline.pipeline_correct (stage2_correct_from_open hSlow hFb hArrNumber)
 
 end SimdJson.Stage2
