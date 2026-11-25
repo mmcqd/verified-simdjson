@@ -68,6 +68,21 @@ Bugs found by ordinary testing during optimisation are listed separately at the 
 
 ## Around the kernels
 
+### A-7. The Stage 2 statement does not say the returned word count fits the tape buffer (open)
+
+- **Found** 2026-11-25, while writing the contract of the executable's code that writes the tape
+  to standard output (`SimdJson/Exe/Interface.lean`).
+- **What is missing (in the statement, not the kernel).** `Stage2Correct` says the function
+  returns a number `n` and that "the first `n` words of the tape buffer" hold the value. The
+  buffer's contents are modelled as a function on all of `Nat`, so nothing in the statement
+  excludes `n` larger than the buffer's capacity; a caller that goes on to read `n` words cannot
+  conclude from the theorem that they are inside the memory it owns. The kernel never writes
+  past `2 · indices + 2` words (its invariant says so), so this is a gap in what is stated.
+- **Resolution (in progress).** Not by changing the kernel's theorem: `TapeSizeStatement`
+  (`Exe/Interface.lean`) states, as a pure fact, that any tape holding the value of `input` has
+  at most `2 · indices + 2` words, which is the capacity the caller must provide. The
+  executable's proof uses it.
+
 ### A-6. The Stage 2 statement allowed an input within 128 bytes of the top of the address space
 
 - **Found** 2026-11-25, by the machine-code proof of `.Lstring_slow`'s escape loop, which could
