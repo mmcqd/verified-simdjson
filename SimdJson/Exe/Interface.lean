@@ -195,9 +195,12 @@ def PipelineInExeStatement : Prop :=
     not say that `n` is within the buffer. It is: any tape that holds the value of `input` has
     at most two words per structural index, plus the two root words — which is the size the
     caller must provide. (The number of words of a tape is determined by the value it holds,
-    and the kernel's own tape is that small.) -/
+    and the kernel's own tape is that small.) Stated for inputs shorter than 2 GiB, the only
+    ones the program parses: the argument goes through the Stage 2 model, which has that
+    limit. -/
 def TapeSizeStatement : Prop :=
   ∀ (input : ByteArray) (t : TapeImage) (v : DomValue),
+    input.size < inputLimit →
     (parseJson input).bind toDom = some v → t.Holds v →
     t.words.size ≤ 2 * (Stage1.referenceIndices input).size + 2
 
