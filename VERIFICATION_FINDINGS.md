@@ -68,6 +68,19 @@ Bugs found by ordinary testing during optimisation are listed separately at the 
 
 ## Around the kernels
 
+### A-5. The Stage 1 theorem requires the input to be in writable memory (open)
+
+- **Found** 2026-11-25, writing the statement that joins the two kernels
+  (`SimdJson/Proofs/PipelineStatement.lean`).
+- **What is wrong (in the statement, not the kernel).** `stage1_correct` takes the input as
+  `bytesAt buf …`, the logic's *read-write* points-to, although Stage 1 only reads it. The
+  theorem therefore says nothing about an input mapped read-only (a `PROT_READ` `mmap` of a
+  file). Stage 2's statement takes the input read-only, as it should. Nothing false is claimed;
+  the Stage 1 theorem is narrower than the kernel deserves.
+- **Status.** Open. The pipeline statement inherits the restriction (it converts the input to
+  read-only for Stage 2). Lifting it means restating the Stage 1 load lemmas for read-only
+  memory.
+
 ### A-4. The Stage 2 theorem statement allowed the index array and the input to wrap past 2^64
 
 - **Found** 2026-11-25, by the first machine-code proofs against the Stage 2 interface
