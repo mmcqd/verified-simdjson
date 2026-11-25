@@ -68,6 +68,24 @@ Bugs found by ordinary testing during optimisation are listed separately at the 
 
 ## Around the kernels
 
+### A-6. The Stage 2 statement allowed an input within 128 bytes of the top of the address space
+
+- **Found** 2026-11-25, by the machine-code proof of `.Lstring_slow`'s escape loop, which could
+  not get past `add x15, x0, x8` at `.Lu_seg`.
+- **What was wrong (in the statement, not the kernel).** When the bitmap words of the input hold
+  no further backslash, `.Lu_find_from` may take the word *after* the last block's — which the
+  contract leaves arbitrary — and, if it is non-zero, set the backslash cursor to
+  `64 · blocks + ctz(word)`, up to 126 bytes past the input's end. That is harmless as a value
+  ("no backslash left" is any cursor at or past the end), and it is never dereferenced; but the
+  code then forms `buf + cursor` and compares. The statement only excluded wrap-around for
+  `buf + len + 64`, so for an input ending within 127 bytes of `2^64` the sum could wrap and
+  the kernel would treat a string's tail as an escape. No real address is that high.
+- **Fix.** `Call.WellFormed.input_no_wrap` is now `buf + len + 128 < 2^64` (and the same in
+  `PipelineStatement`). Every finished Stage 2 proof was rebuilt against it unchanged.
+- **Alternatives not taken.** Require the extra bitmap word to be zero (Stage 1's contract does
+  not promise it), or clamp the cursor in the kernel (an instruction on the lookup path, and it
+  would shift every code offset under the existing proofs).
+
 ### A-5. The Stage 1 theorem requires the input to be in writable memory (open)
 
 - **Found** 2026-11-25, writing the statement that joins the two kernels

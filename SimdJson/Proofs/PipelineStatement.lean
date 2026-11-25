@@ -106,7 +106,7 @@ def Leftover (c : Stage1.Call) (outData : Nat → BitVec 32) (bitmapData : Nat �
     Let Stage 1 have returned `n ≥ 0` for the well-formed call `c` — so the input is valid UTF-8
     and does not end inside a string, the output array holds the reference indices and the
     bitmap the reference backslash masks — and let the caller own `CallerMemory`, with 64 bytes
-    of padding after the input that do not wrap the address space, an index array that does not
+    of padding after the input that end at least 64 bytes before the end of the address space, an index array that does not
     wrap, a tape of at least `2 n + 2` words, a bitmap of at least one word more than there are
     blocks, a string buffer of `3 len + 64` bytes and 2,480 bytes of stack.
 
@@ -125,7 +125,7 @@ def PipelineStatement : Prop :=
     Stage1.HoldsBackslashBitmap bitmapData c.input →
     -- what the caller adds
     x.padding.length = 64 →
-    c.buf.toNat + c.input.size + 64 < 2 ^ 64 →
+    c.buf.toNat + c.input.size + 128 < 2 ^ 64 →
     c.out.toNat + 4 * (indexCount c + 8) < 2 ^ 64 →
     2 * indexCount c + 2 ≤ x.tapeCap →
     Stage1.blockCount c.input + 1 ≤ c.bitmapCap →

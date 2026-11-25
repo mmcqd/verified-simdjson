@@ -88,9 +88,13 @@ structure Call.WellFormed (c : Call) : Prop where
   strings_closed : (stage1IndexGlobal c.input).unclosedString = false
   /-- 64 readable bytes follow the input. -/
   padding_length : c.padding.length = 64
-  /-- The input with its padding does not wrap around the end of the address space (the kernel
-      compares positions in it as unsigned numbers). -/
-  input_no_wrap : c.buf.toNat + c.input.size + 64 < 2 ^ 64
+  /-- The input with its padding ends at least 64 bytes before the end of the address space.
+      The kernel compares positions in it as unsigned numbers; and when it finds no further
+      backslash in the input's bitmap words it may take a "position" from the word after the
+      last block's, whose contents are arbitrary: up to 126 bytes past the input's end. That
+      value is only compared against (as `buf + position`), never dereferenced, but the
+      addition must not wrap. -/
+  input_no_wrap : c.buf.toNat + c.input.size + 128 < 2 ^ 64
   /-- Nor does the index array with its 8 extra entries. -/
   idx_no_wrap : c.idx.toNat + 4 * (c.indices.size + 8) < 2 ^ 64
   /-- Two tape words per index, plus the two root words. -/
