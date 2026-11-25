@@ -194,6 +194,9 @@ structure Inv (base : BitVec 64) (c : Call) (entry : State) (ctl : Ctl) (σ : S)
   pc : s.pc = ctlPC base (inputOf c.input) ctl
   running : s.status = .Running
   sp : s.sp = entry.sp - 432#64
+  /-- The entry stack pointer is 16-byte aligned (`AtEntry.sp_aligned`), hence so is `sp`; the
+      ISA model faults on a misaligned `sp`-relative access. -/
+  sp_aligned : entry.sp &&& 0xf#64 = 0#64
   x18 : s.readReg64 .x18 = entry.readReg64 .x18
   /-- `v8 .. v15` are never written. -/
   vregs : ∀ i : BitVec 5, 8 ≤ i.toNat → i.toNat ≤ 15 → s.readVReg128 i = entry.readVReg128 i

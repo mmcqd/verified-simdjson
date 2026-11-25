@@ -68,6 +68,20 @@ Bugs found by ordinary testing during optimisation are listed separately at the 
 
 ## Around the kernels
 
+### A-4. The Stage 2 theorem statement allowed the index array and the input to wrap past 2^64
+
+- **Found** 2026-11-25, by the first machine-code proofs against the Stage 2 interface
+  (`SimdJson/Proofs/Stage2Basic.lean`): the handlers could not be proved as stated.
+- **What was wrong (in the statement, not the kernel).** The kernel compares its index cursor
+  with the index limit, and input positions with the end of the input, as unsigned numbers
+  (`cmp x2, x3; b.hi .Lfail`, …). The separation-logic model permits a memory region that wraps
+  around the end of the address space, and `Stage2CorrectStatement` did not exclude it. For such
+  a (physically impossible) layout the statement was false: the kernel would return `-1` on valid
+  JSON, or read past the sentinels.
+- **Fix.** `Call.WellFormed` gained `input_no_wrap` and `idx_no_wrap`, as the Stage 1 theorem
+  already had for its input. The same proof attempt found that the invariant `Inv` omitted the
+  stack alignment the ISA model demands for `sp`-relative accesses; added.
+
 ### A-3. `JsonNumber` could not tell `10` from `10e0` (specification gap)
 
 - **Found** 2026-11-25, writing `toDom`: `simdjson::dom` and the kernel store `10` as an integer

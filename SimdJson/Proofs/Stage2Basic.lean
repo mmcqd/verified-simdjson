@@ -3,6 +3,7 @@ import ProofLib.SepLogic.SymBlock.Tactic
 import ProofLib.SepLogic.LoopTactics
 import SimdJson.Proofs.Stage2Interface
 import SimdJson.Proofs.NeonSteps
+import SimdJson.Proofs.Stage2ModelFacts
 
 /-!
 # Stage 2: the failure exit, the epilogue, and the simple handlers
@@ -18,7 +19,7 @@ Reusable pieces for the Stage 2 handler proofs:
 namespace SimdJson.Stage2
 
 open Arm64 ProofLib ProofLib.ProgramReflection SimdJson.Spec SimdJson.Format SimdJson.Generated
-open SimdJson.Model.Stage2 (Input S Ctl Outcome Result Reach inputOf step start byte)
+open SimdJson.Model.Stage2 (Input S Ctl Outcome Result Reach inputOf step start byte index_facts)
 open SimdJson.Proofs.Stage2Prog
 open SimdJson.Proofs.Stage1Loop (u64Buf u64Buf_focus u64Buf_unfocus u64BufRest u64Set)
 open SimdJson.Proofs.FlattenAsm (u32Buf u32Bytes)
@@ -37,7 +38,7 @@ set_option linter.literalFetch false
 /-- Evaluate `readReg64` of a state built by `writeReg64` / `setPC` at concrete registers. -/
 macro "regs_simp" "[" ts:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| simp (config := {decide := true}) only [Arm64.State.readReg64_setPC,
-    Arm64.State.readReg64_writeReg64, Reg.gpr.injEq, reduceCtorEq, ↓reduceIte, or_false, false_or,
+    Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64, Reg.gpr.injEq, reduceCtorEq, ↓reduceIte, or_false, false_or,
     or_self, $ts,*])
 
 set_option maxHeartbeats 4000000 in
@@ -283,26 +284,6 @@ theorem fail_exit (base : BitVec 64) (c : Call) (entry : State) (d : Data) (s : 
   show (sm.readReg64 .x0).toInt = -1
   rw [m0]; decide
 
-/-! ## The statements with the missing alignment hypothesis
-
-`Inv` does not say that the stack pointer is 16-byte aligned, but the ISA model raises an
-SP-alignment fault on every load or store whose base register is `sp` (`checkAddrSPAligned`):
-the epilogue (`ldp x19, x20, [sp, #256]` …) and `DISPATCH_ARR` (`ldr x12, [sp, x11, lsl #3]`).
-`AtEntry` has `sp_aligned`, but `Inv` does not carry it. The handler theorems below are the
-statements of `Stage2Interface.lean` with `entry.sp &&& 0xf = 0` as an extra hypothesis; once
-`Inv` has an alignment field they give the statements as written. -/
-
-/-- `HandlerStatement` with the entry stack pointer 16-byte aligned. -/
-def AlignedHandlerStatement (applies : Input → Ctl → Prop) : Prop :=
-  ∀ (base : BitVec 64) (c : Call) (entry : State) (ctl : Ctl) (σ : S) (d : Data) (s : State)
-    (r : Option (Array UInt64 × Array UInt8)),
-    entry.sp &&& 0xf#64 = 0#64 →
-    c.WellFormed → applies (inputOf c.input) ctl →
-    Inv base c entry ctl σ d s →
-    Result (inputOf c.input) (step (inputOf c.input) ctl σ) r →
-    Continues base c entry r (step (inputOf c.input) ctl σ) →
-    Run base c entry r s (LiveMemory base c entry d)
-
 theorem result_done {inp : Input} {t : Array UInt64} {st : Array UInt8}
     {r : Option (Array UInt64 × Array UInt8)}
     (h : Result inp (.done t st) r) : r = some (t, st) := by
@@ -314,39 +295,39 @@ theorem result_fail {inp : Input} {r : Option (Array UInt64 × Array UInt8)}
 
 /-- `fail_exit` from a state satisfying `Inv` (any control point) once the code is at `.Lfail`. -/
 theorem fail_exit_inv {base : BitVec 64} {c : Call} {entry : State} {ctl : Ctl} {σ : S} {d : Data}
-    {s : State} (hinv : Inv base c entry ctl σ d s) (halign : entry.sp &&& 0xf#64 = 0#64)
+    {s : State} (hinv : Inv base c entry ctl σ d s)
     (hpc : s.pc = base + Stage2Labels.fail) :
     Run base c entry none s (LiveMemory base c entry d) :=
-  fail_exit base c entry d s hpc hinv.running hinv.sp halign hinv.x18 hinv.vregs hinv.sized
+  fail_exit base c entry d s hpc hinv.running hinv.sp hinv.sp_aligned hinv.x18 hinv.vregs hinv.sized
 
 theorem value_bad (inp : Input) (σ : S) (p ctx : Nat) (cont : Ctl)
     (h : Stage2Tables.valueClass (byte inp p).toNat = 0) :
     SimdJson.Model.Stage2.value inp σ p ctx cont = .fail := by
   simp [SimdJson.Model.Stage2.value, h, SimdJson.Model.Stage2.literalOf]
 
-theorem arr_bad_aligned : AlignedHandlerStatement (arrValueOf [0]) := by
-  intro base c entry ctl σ d s r halign _ happ hinv hres _
+theorem arr_bad : ArrBadStatement := by
+  intro base c entry ctl σ d s r _ happ hinv hres _
   cases ctl with
   | arrValue p =>
     simp only [arrValueOf, List.mem_singleton] at happ
     have hstep : step (inputOf c.input) (.arrValue p) σ = .fail := value_bad _ _ _ _ _ happ
     rw [hstep] at hres
     rw [result_fail hres]
-    refine fail_exit_inv hinv halign ?_
+    refine fail_exit_inv hinv ?_
     rw [hinv.pc]
     simp only [ctlPC, arrHandler, happ]
     rfl
   | _ => simp [arrValueOf] at happ
 
-theorem obj_bad_aligned : AlignedHandlerStatement (objValueOf [0]) := by
-  intro base c entry ctl σ d s r halign _ happ hinv hres _
+theorem obj_bad : ObjBadStatement := by
+  intro base c entry ctl σ d s r _ happ hinv hres _
   cases ctl with
   | objValue p =>
     simp only [objValueOf, List.mem_singleton] at happ
     have hstep : step (inputOf c.input) (.objValue p) σ = .fail := value_bad _ _ _ _ _ happ
     rw [hstep] at hres
     rw [result_fail hres]
-    refine fail_exit_inv hinv halign ?_
+    refine fail_exit_inv hinv ?_
     rw [hinv.pc]
     simp only [ctlPC, objHandler, happ]
     rfl
@@ -663,9 +644,9 @@ theorem size_le_of_increasing (idx : Array Nat) (L : Nat)
     omega
 
 /-- Stage 1's indices are no more numerous than the input bytes (from `IndexFactsStatement`). -/
-theorem indices_size_le (hidx : SimdJson.Model.Stage2.IndexFactsStatement) (c : Call) :
+theorem indices_size_le (c : Call) :
     c.indices.size ≤ c.input.size :=
-  size_le_of_increasing _ _ (hidx c.input).1 (hidx c.input).2
+  size_le_of_increasing _ _ (index_facts c.input).1 (index_facts c.input).2
 
 theorem ofNat_ne_of_lt {a b : Nat} (ha : a < 2 ^ 64) (hb : b < 2 ^ 64) (h : a ≠ b) (x : BitVec 64) :
     x + BitVec.ofNat 64 a ≠ x + BitVec.ofNat 64 b := by
@@ -708,11 +689,11 @@ theorem root_word_or (x : BitVec 64) (hx : x.toNat < 2 ^ 56) :
     rw [BitVec.lt_def]; simpa using hx
   bv_decide
 
-theorem doc_end_aligned (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
-    AlignedHandlerStatement (fun _ ctl => ctl = .docEnd) := by
-  intro base c entry ctl σ d s r halign hwf happ hinv hres _
+theorem doc_end : DocEndStatement := by
+  intro base c entry ctl σ d s r hwf happ hinv hres _
+  have halign := hinv.sp_aligned
   subst happ
-  have hn := indices_size_le hidx c
+  have hn := indices_size_le c
   have hsz := hwf.size_lt_2GiB
   have hok := hinv.ok
   have hkle : σ.k ≤ c.indices.size := hok.k_le
@@ -891,6 +872,17 @@ theorem load_arr_jump (base : BitVec 64) (c : Call) (entry : State) (d : Data) (
   exact SepLoad64.of_eq rfl
 
 
+/-- Object jump-table slot `cls < 9`: `[fp + 128 + 8 cls] = base + objHandler cls`. -/
+theorem load_obj_jump (base : BitVec 64) (c : Call) (entry : State) (d : Data) (cls : Nat)
+    (hcls : cls < 9) :
+    SepLoad64 (entry.sp - 432#64 + 128#64 + BitVec.ofNat 64 (8 * cls)) (LiveMemory base c entry d)
+      (base + objHandler cls) := by
+  unfold LiveMemory FrameMemory
+  refine SepLoad64.right (SepLoad64.right (SepLoad64.right (SepLoad64.right
+    (SepLoad64.right (SepLoad64.right (SepLoad64.right (SepLoad64.left ?_)))))))
+  rw [u64Buf_focus _ 9 cls _ hcls]
+  exact SepLoad64.of_eq rfl
+
 /-! ## Step wrappers for the loads of `NEXT` / `DISPATCH_ARR` -/
 
 /-- `ldr wt, [xn], #4`. -/
@@ -942,6 +934,22 @@ theorem step_ldr64_sp_lsl3 {prog : Program} {target_pc : BitVec 64}
   refine SepWP.step_ldr64 (ea := fp + (b <<< 3)) (wb := none) hpc hrun hfetch
     (by simp [checkAddrSPAligned, checkRegSPAligned, AddrMode.baseReg, State.spAligned, hsp, halign])
     (by simp [evalAddrMode, hsp, hrm, extendVal]) hload ?_ hnext
+  simp [applyWriteback, BitVec.add_assoc]
+
+/-- `ldr xt, [xn, xm, lsl #3]` (`xn` a general register). -/
+theorem step_ldr64_reg_lsl3 {prog : Program} {target_pc : BitVec 64}
+    {s : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
+    {base k k' a b : BitVec 64} {rt rn rm : BitVec 5} {v : BitVec 64}
+    (hpc : s.pc = base + k) (hrun : s.status = .Running)
+    (hfetch : prog.fetch (base + k) =
+      some (.ldr .W64 .X64 false (.gpr rt) (.RegOffset (.gpr rn) (.gpr rm) .UXTX 3)))
+    (hrn : s.readReg64 (.gpr rn) = a) (hrm : s.readReg64 (.gpr rm) = b)
+    (hload : SepLoad64 (a + (b <<< 3)) P v) (hk : k + 4#64 = k')
+    (hnext : SepWP prog target_pc ((s.writeReg64 (.gpr rt) v).setPC (base + k')) P post oom) :
+    SepWP prog target_pc s P post oom := by
+  subst hk
+  refine SepWP.step_ldr64 (ea := a + (b <<< 3)) (wb := none) hpc hrun hfetch rfl
+    (by simp [evalAddrMode, hrn, hrm, extendVal]) hload ?_ hnext
   simp [applyWriteback, BitVec.add_assoc]
 
 /-- `br xn`. -/
@@ -1051,27 +1059,53 @@ theorem dispatch_arr_spec {target_pc : BitVec 64} {post : State → SepProp → 
 
 /-! ## `arr_cont` -/
 
-/-- The index array does not wrap around the top of the address space. `Call.WellFormed` does not
-    say this, but `cmp x2, x3; b.hi .Lfail` (array/object open, `.Lscope_end`) compares cursor
-    addresses as unsigned numbers. -/
-def IdxNoWrap (c : Call) : Prop := c.idx.toNat + 4 * (c.indices.size + 8) < 2 ^ 64
+/-- **`DISPATCH_OBJ`** (`ldrb w11, [x7, x10]; ldr x12, [x24, x11, lsl #3]; br x12`) at
+    `base + k` with `w10 = b` and `x24 = sp + 128`: jumps to `base + objHandler (valueClass b)`. -/
+theorem dispatch_obj_spec {target_pc : BitVec 64} {post : State → SepProp → Prop}
+    (base : BitVec 64) (c : Call) (entry : State) (d : Data) (s : State) (k : BitVec 64)
+    (b : BitVec 8)
+    (hpc : s.pc = base + k) (hrun : s.status = .Running)
+    (hf0 : (machineCode base).fetch (base + k) =
+      some (.ldr .W32 .B8 false (.gpr 11#5) (.RegOffset (.gpr 7#5) (.gpr 10#5) .UXTX 0)))
+    (hf1 : (machineCode base).fetch (base + (k + 4#64)) =
+      some (.ldr .W64 .X64 false (.gpr 12#5) (.RegOffset (.gpr 24#5) (.gpr 11#5) .UXTX 3)))
+    (hf2 : (machineCode base).fetch (base + (k + 4#64 + 4#64)) = some (.br (.gpr 12#5)))
+    (hx7 : s.readReg64 .x7 = c.tables) (hx10 : s.readReg64 .x10 = b.zeroExtend 64)
+    (hx24 : s.readReg64 .x24 = entry.sp - 432#64 + 128#64)
+    (hnext : ∀ s' : State, s'.pc = base + objHandler (Stage2Tables.valueClass b.toNat) →
+      Keeps [.x11, .x12] s s' →
+      SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post) :
+    SepWP (machineCode base) target_pc s (LiveMemory base c entry d) post := by
+  have hb : b.toNat < 256 := b.isLt
+  have hcls := valueClass_lt b.toNat
+  have hb64 : b.zeroExtend 64 = BitVec.ofNat 64 b.toNat := by
+    apply BitVec.eq_of_toNat_eq; simp
+  have hload := load_class base c entry d b.toNat hb
+  rw [← hb64] at hload
+  refine step_ldrb_reg hpc hrun hf0 hx7 hx10 hload rfl ?_
+  have hc64 : (BitVec.ofNat 8 (Stage2Tables.valueClass b.toNat)).zeroExtend 64 =
+      BitVec.ofNat 64 (Stage2Tables.valueClass b.toNat) := by
+    apply BitVec.eq_of_toNat_eq; simp; omega
+  have hjump := load_obj_jump base c entry d _ hcls
+  have haddr : entry.sp - 432#64 + 128#64 + BitVec.ofNat 64 (8 * Stage2Tables.valueClass b.toNat) =
+      entry.sp - 432#64 + 128#64 + (BitVec.ofNat 64 (Stage2Tables.valueClass b.toNat)) <<< 3 := by
+    congr 1; apply BitVec.eq_of_toNat_eq; simp [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]; omega
+  rw [haddr] at hjump
+  refine step_ldr64_reg_lsl3 (by simp) (by simp [hrun]) hf1 (by regs_simp [hx24])
+    (by regs_simp [hc64]) hjump rfl ?_
+  refine step_br (t := base + objHandler (Stage2Tables.valueClass b.toNat)) (by simp)
+    (by simp [hrun]) hf2 (by regs_simp []) ?_
+  refine hnext _ (by simp) ⟨by simp [hrun], by simp, ?_, by intro i; simp⟩
+  intro r hr
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+  obtain ⟨h11, h12⟩ := hr
+  simp only [Arm64.State.readReg64_setPC, Arm64.State.readReg64_writeReg64_ne _ _ _ _ h11,
+    Arm64.State.readReg64_writeReg64_ne _ _ _ _ h12]
 
-/-- `HandlerStatement` with the two facts the interface is missing: a 16-byte aligned entry `sp`
-    and an index array that does not wrap. -/
-def SafeHandlerStatement (applies : Input → Ctl → Prop) : Prop :=
-  ∀ (base : BitVec 64) (c : Call) (entry : State) (ctl : Ctl) (σ : S) (d : Data) (s : State)
-    (r : Option (Array UInt64 × Array UInt8)),
-    entry.sp &&& 0xf#64 = 0#64 → IdxNoWrap c →
-    c.WellFormed → applies (inputOf c.input) ctl →
-    Inv base c entry ctl σ d s →
-    Result (inputOf c.input) (step (inputOf c.input) ctl σ) r →
-    Continues base c entry r (step (inputOf c.input) ctl σ) →
-    Run base c entry r s (LiveMemory base c entry d)
-
-theorem idxFinal_toNat (hidx : SimdJson.Model.Stage2.IndexFactsStatement) (c : Call)
+theorem idxFinal_toNat (c : Call)
     (hwf : c.WellFormed) (j : Nat) (hn : 0 < c.indices.size) :
     (idxFinal c j).toNat = c.indices.getD (if j < c.indices.size then j else 0) 0 := by
-  have hlt := (hidx c.input).2
+  have hlt := (index_facts c.input).2
   have h : c.indices.getD (if j < c.indices.size then j else 0) 0 < c.input.size := by
     split
     · rename_i h
@@ -1125,7 +1159,7 @@ theorem inv_transfer {base : BitVec 64} {c : Call} {entry : State} {ctl ctl' : C
       v19 := (hv _).trans hinv.v19, v20 := (hv _).trans hinv.v20, v21 := (hv _).trans hinv.v21,
       v22 := (hv _).trans hinv.v22, v23 := (hv _).trans hinv.v23, v24 := (hv _).trans hinv.v24,
       tape := by rw [htape]; exact hinv.tape,
-      str := by rw [hstr]; exact hinv.str }
+      str := by rw [hstr]; exact hinv.str, sp_aligned := hinv.sp_aligned }
 
 theorem next_none {c : Call} {σ : S} (hk : ¬ σ.k < c.indices.size) :
     SimdJson.Model.Stage2.next (inputOf c.input) σ = none := by
@@ -1138,24 +1172,25 @@ theorem next_some {c : Call} {σ : S} (hk : σ.k < c.indices.size) :
   simp only [SimdJson.Model.Stage2.next]
   exact dif_pos hk
 
-theorem idx_getD_lt (hidx : SimdJson.Model.Stage2.IndexFactsStatement) (c : Call) {a b : Nat}
+theorem idx_getD_lt (c : Call) {a b : Nat}
     (hab : a < b) (hb : b < c.indices.size) :
     (inputOf c.input).idx.getD a 0 < (inputOf c.input).idx.getD b 0 := by
   show c.indices.getD a 0 < c.indices.getD b 0
   simp only [Array.getD, dif_pos hb, dif_pos (Nat.lt_trans hab hb)]
-  exact (hidx c.input).1 a b hab hb
+  exact (index_facts c.input).1 a b hab hb
 
 theorem idx_getD_eq (c : Call) {a : Nat} (ha : a < c.indices.size) :
     (inputOf c.input).idx.getD a 0 = c.indices[a] := by
   show c.indices.getD a 0 = _
   simp only [Array.getD, dif_pos ha]; rfl
 
-theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
-    SafeHandlerStatement (fun _ ctl => ctl = .arrCont) := by
-  intro base c entry ctl σ d s r halign hnowrap hwf happ hinv hres hcont
+theorem arr_cont : ArrContStatement := by
+  intro base c entry ctl σ d s r hwf happ hinv hres hcont
+  have halign := hinv.sp_aligned
+  have hnowrap := hwf.idx_no_wrap
   subst happ
   have hok := hinv.ok
-  have hn := indices_size_le hidx c
+  have hn := indices_size_le c
   have hsz := hwf.size_lt_2GiB
   have hk1 : 1 ≤ σ.k := hok.k_pos
   have hkn : σ.k ≤ c.indices.size := hok.k_le
@@ -1175,8 +1210,8 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
   have hf12 := stage2_fetch base stage2_decode_0xa20
   have hf13 := stage2_fetch base stage2_decode_0xa24
   have hp : (idxFinal c σ.k).toNat < c.input.size := by
-    rw [idxFinal_toNat hidx c hwf σ.k hn0]
-    have hlt := (hidx c.input).2
+    rw [idxFinal_toNat c hwf σ.k hn0]
+    have hlt := (index_facts c.input).2
     split
     · rename_i h
       exact hlt _ h
@@ -1206,7 +1241,7 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
       (by simp [hx18]) (fun i h1 h2 => by simp [hv1, hinv.vregs i h1 h2]) hinv.sized
   by_cases hlt : σ.k < c.indices.size
   · have hpk : (idxFinal c σ.k).toNat = c.indices[σ.k] := by
-      rw [idxFinal_toNat hidx c hwf σ.k hn0]
+      rw [idxFinal_toNat c hwf σ.k hn0]
       simp only [hlt, ite_true, Array.getD, dif_pos hlt]
       rfl
     rw [hpk] at h10 h9
@@ -1229,8 +1264,8 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
       sym_block
       have hj1 : σ.k + 1 < c.indices.size + 8 := by omega
       have hp1 : (idxFinal c (σ.k + 1)).toNat < c.input.size := by
-        rw [idxFinal_toNat hidx c hwf _ hn0]
-        have hlt' := (hidx c.input).2
+        rw [idxFinal_toNat c hwf _ hn0]
+        have hlt' := (index_facts c.input).2
         split
         · rename_i h; exact hlt' _ h
         · exact hlt' 0 hn0
@@ -1259,7 +1294,7 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
       by_cases hlt2 : σ.k + 1 < c.indices.size
       · -- another element: dispatch on its first byte
         have hpk1 : (idxFinal c (σ.k + 1)).toNat = c.indices[σ.k + 1] := by
-          rw [idxFinal_toNat hidx c hwf _ hn0]
+          rw [idxFinal_toNat c hwf _ hn0]
           simp only [hlt2, ite_true, Array.getD, dif_pos hlt2]
           rfl
         rw [hpk1] at h9' h10'
@@ -1278,8 +1313,8 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
           have hroom := hok.tape_room
           have hstr := hok.str_room
           simp only [pendingWords, pendingStrBytes] at hroom hstr
-          have hm1 := idx_getD_lt hidx c (a := σ.k - 1) (b := σ.k) (by omega) hlt
-          have hm2 := idx_getD_lt hidx c (a := σ.k) (b := σ.k + 1) (by omega) hlt2
+          have hm1 := idx_getD_lt c (a := σ.k - 1) (b := σ.k) (by omega) hlt
+          have hm2 := idx_getD_lt c (a := σ.k) (b := σ.k + 1) (by omega) hlt2
           refine ⟨by simp, by show σ.k + 1 + 1 ≤ c.indices.size; omega,
             by simp [pendingWords]; omega, hok.tape_pos, hok.scope_lt,
             by simp; have := hok.count_le; omega, ?_, hok.bs_le,
@@ -1311,7 +1346,7 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
         rw [hnext2] at hres
         rw [result_fail hres]
         have hpk1 : (idxFinal c (σ.k + 1)).toNat = c.indices[0] := by
-          rw [idxFinal_toNat hidx c hwf _ hn0]
+          rw [idxFinal_toNat c hwf _ hn0]
           simp only [hlt2, ite_false, Array.getD, dif_pos hn0]
           rfl
         rw [hpk1] at h10'
@@ -1324,7 +1359,6 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
         have hhi : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
             (c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1))) = true := by
           have := hnowrap
-          unfold IdxNoWrap at this
           simp only [BitVec.ult, decide_eq_true_eq, BitVec.toNat_add, BitVec.toNat_ofNat]
           rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
             Nat.mod_eq_of_lt (by omega)]
@@ -1366,7 +1400,7 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
           have hroom := hok.tape_room
           have hstr := hok.str_room
           simp only [pendingWords, pendingStrBytes] at hroom hstr
-          have hmono := idx_getD_lt hidx c (a := σ.k - 1) (b := σ.k) (by omega) hlt
+          have hmono := idx_getD_lt c (a := σ.k - 1) (b := σ.k) (by omega) hlt
           refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
             by simp [pendingWords]; omega, hok.tape_pos,
             hok.scope_lt, by simp; have := hok.count_le; omega, ?_, hok.bs_le,
@@ -1396,7 +1430,7 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
   · -- the indices are exhausted: the sentinel's byte is `[` or `{`
     have hkn' : σ.k = c.indices.size := by omega
     have hpk : (idxFinal c σ.k).toNat = c.indices[0] := by
-      rw [idxFinal_toNat hidx c hwf σ.k hn0]
+      rw [idxFinal_toNat c hwf σ.k hn0]
       simp only [hlt, ite_false, Array.getD, dif_pos hn0]
       rfl
     have hstep : step (inputOf c.input) .arrCont σ = .fail := by
@@ -1412,5 +1446,579 @@ theorem arr_cont_safe (hidx : SimdJson.Model.Stage2.IndexFactsStatement) :
     refine fail_tail _ h10 ?_ ?_
     · rcases hroot with h | h <;> rw [h] <;> decide
     · rcases hroot with h | h <;> rw [h] <;> decide
+
+/-! ## Array opens -/
+
+/-- `LiveMemory` without tape cell `m`. -/
+def LiveTape1Rest (base : BitVec 64) (c : Call) (entry : State) (d : Data) (m : Nat) : SepProp :=
+  u64BufRest c.tape c.tapeCap m d.tape ∗ ReadOnlyMemory c ∗
+    u32Buf c.idx (c.indices.size + 8) (idxFinal c) ∗ (c.strbuf ↦ₛ d.str) ∗ FrameMemory base entry d
+
+theorem live_tape1_split (base : BitVec 64) (c : Call) (entry : State) (d : Data) (m : Nat)
+    (hm : m < c.tapeCap) :
+    LiveMemory base c entry d =
+      ((c.tape + BitVec.ofNat 64 (8 * m)) ↦₆₄ d.tape m) ∗ LiveTape1Rest base c entry d m := by
+  unfold LiveMemory LiveTape1Rest
+  rw [u64Buf_focus c.tape c.tapeCap m d.tape hm]
+  ac_rfl
+
+theorem live_tape1_join (base : BitVec 64) (c : Call) (entry : State) (d : Data) (m : Nat)
+    (hm : m < c.tapeCap) (w : BitVec 64) :
+    ((c.tape + BitVec.ofNat 64 (8 * m)) ↦₆₄ w) ∗ LiveTape1Rest base c entry d m =
+      LiveMemory base c entry { d with tape := u64Set d.tape m w } := by
+  unfold LiveMemory LiveTape1Rest
+  rw [← u64Buf_unfocus c.tape c.tapeCap m d.tape w hm]
+  show _ = ReadOnlyMemory c ∗ _ ∗ _ ∗ _ ∗ FrameMemory base entry d
+  ac_rfl
+
+/-- The back-link word `ARRAY_OPEN` / `OBJECT_OPEN` writes. -/
+theorem link_word (tape : BitVec 64) (m sc cnt ctx : Nat) (cx : BitVec 64) (hcx : cx.toNat = ctx)
+    (hctx : ctx < 8) (hsc : sc < m) (hm : m < 2 ^ 32) (hcnt : cnt < 2 ^ 32) :
+    (tape + BitVec.ofNat 64 (8 * m) - (tape + BitVec.ofNat 64 (8 * sc)) + cx |||
+      (if (16777215#64).ult (BitVec.ofNat 64 cnt) = true then 16777215#64
+        else BitVec.ofNat 64 cnt) <<< 40) =
+    BitVec.ofNat 64 (min cnt Tape.maxCount * 2 ^ 40 + (m - sc) * 8 + ctx) := by
+  have hD : tape + BitVec.ofNat 64 (8 * m) - (tape + BitVec.ofNat 64 (8 * sc)) + cx =
+      BitVec.ofNat 64 ((m - sc) * 8 + ctx) := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat, hcx]
+    have : tape.toNat < 2 ^ 64 := tape.isLt
+    rw [Nat.mod_eq_of_lt (a := 8 * m) (by omega), Nat.mod_eq_of_lt (a := 8 * sc) (by omega)]
+    omega
+  have hM : (if (16777215#64).ult (BitVec.ofNat 64 cnt) = true then 16777215#64
+      else BitVec.ofNat 64 cnt) = BitVec.ofNat 64 (min cnt Tape.maxCount) := by
+    have h1 : (16777215#64).ult (BitVec.ofNat 64 cnt) = decide (16777215 < cnt) := by
+      simp [BitVec.ult, Nat.mod_eq_of_lt (show cnt < 2 ^ 64 by omega)]
+    rw [h1]
+    by_cases h : 16777215 < cnt
+    · simp [h, Tape.maxCount]; rw [Nat.min_eq_right (by omega)]
+    · simp [h, Tape.maxCount]; rw [Nat.min_eq_left (by omega)]
+  rw [hD, hM]
+  have hx : ((m - sc) * 8 + ctx) < 2 ^ 40 := by omega
+  have hy : min cnt Tape.maxCount < 2 ^ 24 := by simp [Tape.maxCount]; omega
+  generalize hX : BitVec.ofNat 64 ((m - sc) * 8 + ctx) = X
+  generalize hY : BitVec.ofNat 64 (min cnt Tape.maxCount) = Y
+  have hX' : X < 0x10000000000#64 := by
+    rw [← hX, BitVec.lt_def]; simp; omega
+  have hY' : Y < 0x1000000#64 := by
+    rw [← hY, BitVec.lt_def]; simp; omega
+  have hor : (X ||| Y <<< 40) = X + Y <<< 40 := by bv_decide
+  rw [hor]
+  apply BitVec.eq_of_toNat_eq
+  rw [← hX, ← hY]
+  simp [BitVec.toNat_add, BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  congr 1; omega
+
+theorem value_open (inp : Input) (σ : S) (p ctx : Nat) (cont : Ctl)
+    (h : Stage2Tables.valueClass (byte inp p).toNat = 6) :
+    SimdJson.Model.Stage2.value inp σ p ctx cont = SimdJson.Model.Stage2.arrayOpen inp σ ctx := by
+  simp [SimdJson.Model.Stage2.value, h]
+
+
+theorem tape_next (t : BitVec 64) (m : Nat) :
+    t + BitVec.ofNat 64 (8 * m) + 8#64 = t + BitVec.ofNat 64 (8 * (m + 1)) := by
+  rw [BitVec.add_assoc]; congr 1; apply BitVec.eq_of_toNat_eq; simp; omega
+
+/-- **`Inv` after opening a container** (`openScope σ ctx`, one index consumed, count `cnt`): the
+    new back-link word is in tape cell `σ.tape.size`. -/
+theorem inv_open {base : BitVec 64} {c : Call} {entry : State} {ctl ctl' : Ctl} {σ : S}
+    {d : Data} {s s' : State} {ctx cnt : Nat} {w : BitVec 64}
+    (hinv : Inv base c entry ctl σ d s)
+    (hok' : StateOk c (inputOf c.input) ctl'
+      { SimdJson.Model.Stage2.openScope σ ctx with k := σ.k + 1, count := cnt })
+    (hw : w = (UInt64.ofNat (min σ.count Tape.maxCount * 2 ^ 40 + (σ.tape.size - σ.scope) * 8 +
+      ctx)).toBitVec)
+    (hpc' : s'.pc = ctlPC base (inputOf c.input) ctl') (hrun' : s'.status = .Running)
+    (hsp' : s'.sp = s.sp)
+    (hregs : ∀ r : Reg, r ∉ [Reg.x2, .x4, .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x29] →
+      s'.readReg64 r = s.readReg64 r)
+    (hv : ∀ i : BitVec 5, s'.readVReg128 i = s.readVReg128 i)
+    (hx2 : s'.readReg64 .x2 = c.idx + BitVec.ofNat 64 (4 * (σ.k + 1)))
+    (hx4 : s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (σ.tape.size + 1)))
+    (hx16 : s'.readReg64 .x16 = c.tape + BitVec.ofNat 64 (8 * σ.tape.size))
+    (hx29 : s'.readReg64 .x29 = BitVec.ofNat 64 cnt)
+    (hx9 : ∀ p, ctl' = .arrValue p ∨ ctl' = .objValue p →
+      s'.readReg64 .x9 = BitVec.ofNat 64 p ∧
+      s'.readReg64 .x10 = (byte (inputOf c.input) p).toBitVec.zeroExtend 64) :
+    Inv base c entry ctl' { SimdJson.Model.Stage2.openScope σ ctx with k := σ.k + 1, count := cnt }
+      { d with tape := u64Set d.tape σ.tape.size w } s' := by
+  have k : ∀ r : Reg, r ∉ [Reg.x2, .x4, .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x16, .x29] →
+      s'.readReg64 r = s.readReg64 r := hregs
+  refine
+    { ok := hok',
+      sized := ⟨hinv.sized.str, hinv.sized.low, hinv.sized.gapA, hinv.sized.gapB⟩, pc := hpc', running := hrun', sp := hsp'.trans hinv.sp,
+      sp_aligned := hinv.sp_aligned,
+      x18 := (k .x18 (by simp)).trans hinv.x18,
+      vregs := fun i h1 h2 => (hv i).trans (hinv.vregs i h1 h2),
+      x0 := (k .x0 (by simp)).trans hinv.x0, x1 := (k .x1 (by simp)).trans hinv.x1,
+      x2 := hx2, x3 := (k .x3 (by simp)).trans hinv.x3,
+      x4 := by rw [hx4]; simp [SimdJson.Model.Stage2.openScope],
+      x5 := (k .x5 (by simp)).trans hinv.x5,
+      x6 := (k .x6 (by simp)).trans hinv.x6, x7 := (k .x7 (by simp)).trans hinv.x7,
+      x16 := by rw [hx16]; simp [SimdJson.Model.Stage2.openScope],
+      x17 := (k .x17 (by simp)).trans hinv.x17, x28 := (k .x28 (by simp)).trans hinv.x28,
+      x8 := by rw [k .x8 (by simp)]; exact hinv.x8,
+      x29 := hx29,
+      v25 := by rw [hv]; exact hinv.v25,
+      x9 := hx9,
+      x19 := (k .x19 (by simp)).trans hinv.x19, x20 := (k .x20 (by simp)).trans hinv.x20,
+      x21 := (k .x21 (by simp)).trans hinv.x21, x22 := (k .x22 (by simp)).trans hinv.x22,
+      x23 := (k .x23 (by simp)).trans hinv.x23, x24 := (k .x24 (by simp)).trans hinv.x24,
+      x25 := (k .x25 (by simp)).trans hinv.x25, x26 := (k .x26 (by simp)).trans hinv.x26,
+      x27 := (k .x27 (by simp)).trans hinv.x27,
+      v16 := (hv _).trans hinv.v16, v17 := (hv _).trans hinv.v17, v18 := (hv _).trans hinv.v18,
+      v19 := (hv _).trans hinv.v19, v20 := (hv _).trans hinv.v20, v21 := (hv _).trans hinv.v21,
+      v22 := (hv _).trans hinv.v22, v23 := (hv _).trans hinv.v23, v24 := (hv _).trans hinv.v24,
+      tape := ?_,
+      str := hinv.str }
+  intro i hi h1
+  simp only [SimdJson.Model.Stage2.openScope, Array.size_push] at hi ⊢
+  simp only [u64Set]
+  by_cases he : i = σ.tape.size
+  · subst he; simp [hw]
+  · rw [if_neg he, Array.getElem_push_lt (by omega)]
+    exact hinv.tape i (by omega) h1
+
+
+set_option maxHeartbeats 2000000 in
+theorem arr_open_array : ArrOpenArrayStatement := by
+  intro base c entry ctl σ d s r hwf happ hinv hres hcont
+  cases ctl with
+  | arrValue p0 => ?_
+  | _ => simp [arrValueOf] at happ
+  simp only [arrValueOf, List.mem_singleton] at happ
+  have halign := hinv.sp_aligned
+  have hnowrap := hwf.idx_no_wrap
+  have hok := hinv.ok
+  have hn := indices_size_le c
+  have hsz := hwf.size_lt_2GiB
+  have hk1 : 1 ≤ σ.k := hok.k_pos
+  have hkn : σ.k ≤ c.indices.size := hok.k_le
+  have hn0 : 0 < c.indices.size := by omega
+  have hroom := hok.tape_room
+  have hcap := hwf.tape_has_room
+  simp only [pendingWords] at hroom
+  have hm : σ.tape.size < c.tapeCap := by omega
+  have hscm := hok.scope_lt
+  have hcnt := hok.count_le
+  have hstep : step (inputOf c.input) (.arrValue p0) σ =
+      SimdJson.Model.Stage2.arrayOpen (inputOf c.input) σ 1 := value_open _ _ _ _ _ happ
+  rw [hstep] at hres hcont
+  have hpc : s.pc = base + 0x160#64 := by
+    rw [hinv.pc]; simp only [ctlPC, arrHandler, classAt] at happ ⊢; simp [happ]
+  have hhi : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
+      (c.idx + BitVec.ofNat 64 (4 * σ.k)) = false := by
+    simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_add, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h2 := hinv.x2
+  have h3 := hinv.x3
+  have h4 := hinv.x4
+  have h16 := hinv.x16
+  have h29 := hinv.x29
+  have hrun := hinv.running
+  have hf0 := stage2_fetch base stage2_decode_0x160
+  have hf1 := stage2_fetch base stage2_decode_0x164
+  have hf2 := stage2_fetch base stage2_decode_0x168
+  have hf3 := stage2_fetch base stage2_decode_0x16c
+  have hf4 := stage2_fetch base stage2_decode_0x170
+  have hf5 := stage2_fetch base stage2_decode_0x174
+  have hf6 := stage2_fetch base stage2_decode_0x178
+  have hf7 := stage2_fetch base stage2_decode_0x17c
+  have hf8 := stage2_fetch base stage2_decode_0x180
+  have hf9 := stage2_fetch base stage2_decode_0x184
+  have hf10 := stage2_fetch base stage2_decode_0x188
+  have hf11 := stage2_fetch base stage2_decode_0x18c
+  have hf12 := stage2_fetch base stage2_decode_0x190
+  have hf13 := stage2_fetch base stage2_decode_0x194
+  have hf14 := stage2_fetch base stage2_decode_0x198
+  have hf15 := stage2_fetch base stage2_decode_0x19c
+  have hf16 := stage2_fetch base stage2_decode_0x1a0
+  have hf17 := stage2_fetch base stage2_decode_0x1a4
+  have hf18 := stage2_fetch base stage2_decode_0x1a8
+  unfold Run
+  rw [live_tape1_split base c entry d σ.tape.size hm]
+  sym_block
+  rw [link_word c.tape σ.tape.size σ.scope σ.count 1 1#64 rfl (by omega) hscm (by omega) (by omega)]
+  rw [live_tape1_join base c entry d σ.tape.size hm]
+  have hp : (idxFinal c σ.k).toNat < c.input.size := by
+    rw [idxFinal_toNat c hwf σ.k hn0]
+    have hlt := (index_facts c.input).2
+    split
+    · rename_i h; exact hlt _ h
+    · exact hlt 0 hn0
+  refine next_spec base c entry _ _ 0x18c#64 σ.k (by simp) (by simp [hrun]) hf11 hf12
+    (by regs_simp [h2]) (by omega) (by regs_simp [hinv.x0]) hp ?_
+  intro s1 hpc1 hkeep1 h2' h9 h10
+  obtain ⟨hrun1, hsp1, hr1, hv1⟩ := hkeep1
+  simp only [BitVec.reduceAdd] at hpc1
+  have hk1r : ∀ r : Reg, r ∉ [Reg.x2, .x4, .x9, .x10, .x12, .x13, .x16] →
+      s1.readReg64 r = s.readReg64 r := by
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a2, a4, a9, a10, a12, a13, a16⟩ := hr
+    rw [hr1 r (by simp [a2, a9, a10])]
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16]
+  have h41 : s1.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (σ.tape.size + 1)) := by
+    rw [hr1 .x4 (by simp)]; regs_simp []
+    exact tape_next _ _
+  have h161 : s1.readReg64 .x16 = c.tape + BitVec.ofNat 64 (8 * σ.tape.size) := by
+    rw [hr1 .x16 (by simp)]; regs_simp []
+  have hsp1' : s1.sp = s.sp := by rw [hsp1]; simp
+  have hv1' : ∀ i, s1.readVReg128 i = s.readVReg128 i := by intro i; rw [hv1]; simp
+  have hrun1' := hrun1
+  clear hr1 hsp1 hv1
+  by_cases hlt : σ.k < c.indices.size
+  · have hpk : (idxFinal c σ.k).toNat = c.indices[σ.k] := by
+      rw [idxFinal_toNat c hwf σ.k hn0]
+      simp only [hlt, ite_true, Array.getD, dif_pos hlt]
+      rfl
+    rw [hpk] at h9 h10
+    have hnx : SimdJson.Model.Stage2.next (inputOf c.input) (SimdJson.Model.Stage2.openScope σ 1) =
+        some (c.indices[σ.k], byte (inputOf c.input) c.indices[σ.k],
+          { SimdJson.Model.Stage2.openScope σ 1 with k := σ.k + 1 }) :=
+      next_some (σ := SimdJson.Model.Stage2.openScope σ 1) hlt
+    simp only [SimdJson.Model.Stage2.arrayOpen, hnx] at hres hcont
+    have hstr := hok.str_room
+    simp only [pendingStrBytes] at hstr
+    by_cases hb : byte (inputOf c.input) c.indices[σ.k] = 0x5d
+    · -- `[]`: straight to `.Larr_close` with count 0
+      simp only [hb, beq_self_eq_true, ite_true] at hres hcont
+      rw [hb] at h10
+      have hfa := stage2_fetch base stage2_decode_0xa24
+      sym_block
+      have hok' : StateOk c (inputOf c.input) .arrClose
+          { SimdJson.Model.Stage2.openScope σ 1 with k := σ.k + 1, count := 0 } := by
+        have hm1 := idx_getD_lt c (a := σ.k - 1) (b := σ.k) (by omega) hlt
+        refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
+          by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
+          by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
+          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+        simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
+        omega
+      refine hcont _ _ _ _ (Reach.here _ _) ?_
+      refine inv_open hinv hok' rfl (by simp [ctlPC]) (by simp [hrun1']) (by simp [hsp1'])
+        ?_ (fun i => by simp [hv1']) (by regs_simp [h2']) (by regs_simp [h41]) (by regs_simp [h161])
+        (by regs_simp []) (fun p hp => by simp at hp)
+      intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+      obtain ⟨a2, a4, a9, a10, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+      simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+        Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+      exact hk1r r (by simp [a2, a4, a9, a10, a12, a13, a16])
+    · -- a first element
+      simp only [hb, beq_iff_eq, ite_false] at hres hcont
+      have hw : (byte (inputOf c.input) c.indices[σ.k]).toBitVec ≠ 93#8 := by
+        intro h; apply hb; exact UInt8.toBitVec_inj.mp h
+      sym_block
+      wp_step
+      have hc : ¬ ((BitVec.zeroExtend 32 (byte (inputOf c.input) c.indices[σ.k]).toBitVec ==
+          93#32) = true) := by simp; bv_decide
+      rw [if_neg hc]
+      sym_block
+      refine dispatch_arr_spec base c entry _ _ 0x1a0#64 (byte (inputOf c.input) c.indices[σ.k]).toBitVec (by simp) (by simp [hrun1']) hf16 hf17
+        hf18 (by regs_simp [hk1r .x7 (by simp), hinv.x7]) (by regs_simp [h10])
+        (by simp [hsp1', hinv.sp]) halign ?_
+      intro s2 hpc2 hkeep2
+      obtain ⟨hrun2, hsp2, hr2, hv2⟩ := hkeep2
+      have hok' : StateOk c (inputOf c.input) (.arrValue c.indices[σ.k])
+          { SimdJson.Model.Stage2.openScope σ 1 with k := σ.k + 1, count := 1 } := by
+        have hm1 := idx_getD_lt c (a := σ.k - 1) (b := σ.k) (by omega) hlt
+        refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
+          by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
+          by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
+          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+        simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
+        omega
+      refine hcont _ _ _ _ (Reach.here _ _) ?_
+      refine inv_open hinv hok' rfl (by rw [hpc2]; simp [ctlPC, classAt]) hrun2
+        (by rw [hsp2]; simp [hsp1']) ?_ (fun i => by rw [hv2]; simp [hv1'])
+        (by rw [hr2 .x2 (by simp)]; regs_simp [h2']) (by rw [hr2 .x4 (by simp)]; regs_simp [h41])
+        (by rw [hr2 .x16 (by simp)]; regs_simp [h161]) (by rw [hr2 .x29 (by simp)]; regs_simp []) ?_
+      · intro r hr
+        simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+        obtain ⟨a2, a4, a9, a10, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+        rw [hr2 r (by simp [a11, a12])]
+        simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+          Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+        exact hk1r r (by simp [a2, a4, a9, a10, a12, a13, a16])
+      · intro p hp
+        simp only [Ctl.arrValue.injEq, reduceCtorEq, or_false] at hp
+        subst hp
+        exact ⟨by rw [hr2 .x9 (by simp)]; regs_simp [h9], by rw [hr2 .x10 (by simp)]; regs_simp [h10]⟩
+  · -- the indices are exhausted: the sentinel `[` / `{` is dispatched to an opener that rejects it
+    have hkn' : σ.k = c.indices.size := by omega
+    have hnx : SimdJson.Model.Stage2.next (inputOf c.input) (SimdJson.Model.Stage2.openScope σ 1) =
+        none := next_none (σ := SimdJson.Model.Stage2.openScope σ 1) hlt
+    simp only [SimdJson.Model.Stage2.arrayOpen, hnx] at hres
+    rw [result_fail hres]
+    have hpk : (idxFinal c σ.k).toNat = c.indices[0] := by
+      rw [idxFinal_toNat c hwf σ.k hn0]
+      simp only [hlt, ite_false, Array.getD, dif_pos hn0]
+      rfl
+    rw [hpk] at h10
+    have hroot := hok.root_open (by simp)
+    rw [idx_getD_eq c hn0] at hroot
+    have hx2' : s1.readReg64 .x2 = c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1)) := by
+      rw [h2', hkn']
+    have hx3' : s1.readReg64 .x3 = c.idx + BitVec.ofNat 64 (4 * c.indices.size) := by
+      rw [hk1r .x3 (by simp)]; exact hinv.x3
+    have hhi2 : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
+        (c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1))) = true := by
+      simp only [BitVec.ult, decide_eq_true_eq, BitVec.toNat_add, BitVec.toNat_ofNat]
+      rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
+        Nat.mod_eq_of_lt (by omega)]
+      omega
+    clear h9 h2' h2 h3 hhi
+    have hf0' := stage2_fetch base stage2_decode_0x160
+    have hf1' := stage2_fetch base stage2_decode_0x164
+    have hfa0 := stage2_fetch base stage2_decode_0xa90
+    have hfa1 := stage2_fetch base stage2_decode_0xa94
+    rcases hroot with hb0 | hb0
+    all_goals
+      rw [hb0] at h10
+      sym_block
+      refine dispatch_arr_spec base c entry _ _ 0x1a0#64 (byte (inputOf c.input) c.indices[0]).toBitVec
+        (by simp) (by simp [hrun1']) hf16 hf17 hf18 (by regs_simp [hk1r .x7 (by simp), hinv.x7])
+        (by regs_simp [h10, hb0]) (by simp [hsp1', hinv.sp]) halign ?_
+      intro s2 hpc2 hkeep2
+      obtain ⟨hrun2, hsp2, hr2, hv2⟩ := hkeep2
+      have h42 : s2.readReg64 .x2 = c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1)) := by
+        rw [hr2 .x2 (by simp)]; regs_simp [hx2']
+      have h43 : s2.readReg64 .x3 = c.idx + BitVec.ofNat 64 (4 * c.indices.size) := by
+        rw [hr2 .x3 (by simp)]; regs_simp [hx3']
+      rw [hb0] at hpc2
+      simp [arrHandler, Stage2Tables.valueClass] at hpc2
+      sym_block
+      exact fail_exit base c entry _ _ (by simp) (by simp [hrun2])
+        (by simp [hsp2, hsp1', hinv.sp]) halign
+        (by simp; rw [hr2 .x18 (by simp)]; regs_simp [hk1r .x18 (by simp)]; exact hinv.x18)
+        (fun i h1 h2 => by simp [hv2, hv1', hinv.vregs i h1 h2])
+        ⟨hinv.sized.str, hinv.sized.low, hinv.sized.gapA, hinv.sized.gapB⟩
+
+
+set_option maxHeartbeats 2000000 in
+theorem obj_open_array : ObjOpenArrayStatement := by
+  intro base c entry ctl σ d s r hwf happ hinv hres hcont
+  cases ctl with
+  | objValue p0 => ?_
+  | _ => simp [objValueOf] at happ
+  simp only [objValueOf, List.mem_singleton] at happ
+  have halign := hinv.sp_aligned
+  have hnowrap := hwf.idx_no_wrap
+  have hok := hinv.ok
+  have hn := indices_size_le c
+  have hsz := hwf.size_lt_2GiB
+  have hk1 : 1 ≤ σ.k := hok.k_pos
+  have hkn : σ.k ≤ c.indices.size := hok.k_le
+  have hn0 : 0 < c.indices.size := by omega
+  have hroom := hok.tape_room
+  have hcap := hwf.tape_has_room
+  simp only [pendingWords] at hroom
+  have hm : σ.tape.size < c.tapeCap := by omega
+  have hscm := hok.scope_lt
+  have hcnt := hok.count_le
+  have hstep : step (inputOf c.input) (.objValue p0) σ =
+      SimdJson.Model.Stage2.arrayOpen (inputOf c.input) σ 2 := value_open _ _ _ _ _ happ
+  rw [hstep] at hres hcont
+  have hpc : s.pc = base + 0x1ac#64 := by
+    rw [hinv.pc]; simp only [ctlPC, objHandler, classAt] at happ ⊢; simp [happ]
+  have hhi : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
+      (c.idx + BitVec.ofNat 64 (4 * σ.k)) = false := by
+    simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_add, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h2 := hinv.x2
+  have h3 := hinv.x3
+  have h4 := hinv.x4
+  have h16 := hinv.x16
+  have h29 := hinv.x29
+  have hrun := hinv.running
+  have hf0 := stage2_fetch base stage2_decode_0x1ac
+  have hf1 := stage2_fetch base stage2_decode_0x1b0
+  have hf2 := stage2_fetch base stage2_decode_0x1b4
+  have hf3 := stage2_fetch base stage2_decode_0x1b8
+  have hf4 := stage2_fetch base stage2_decode_0x1bc
+  have hf5 := stage2_fetch base stage2_decode_0x1c0
+  have hf6 := stage2_fetch base stage2_decode_0x1c4
+  have hf7 := stage2_fetch base stage2_decode_0x1c8
+  have hf8 := stage2_fetch base stage2_decode_0x1cc
+  have hf9 := stage2_fetch base stage2_decode_0x1d0
+  have hf10 := stage2_fetch base stage2_decode_0x1d4
+  have hf11 := stage2_fetch base stage2_decode_0x1d8
+  have hf12 := stage2_fetch base stage2_decode_0x1dc
+  have hf13 := stage2_fetch base stage2_decode_0x1e0
+  have hf14 := stage2_fetch base stage2_decode_0x1e4
+  have hf15 := stage2_fetch base stage2_decode_0x1e8
+  have hf16 := stage2_fetch base stage2_decode_0x1ec
+  have hf17 := stage2_fetch base stage2_decode_0x1f0
+  have hf18 := stage2_fetch base stage2_decode_0x1f4
+  unfold Run
+  rw [live_tape1_split base c entry d σ.tape.size hm]
+  sym_block
+  rw [link_word c.tape σ.tape.size σ.scope σ.count 2 2#64 rfl (by omega) hscm (by omega) (by omega)]
+  rw [live_tape1_join base c entry d σ.tape.size hm]
+  have hp : (idxFinal c σ.k).toNat < c.input.size := by
+    rw [idxFinal_toNat c hwf σ.k hn0]
+    have hlt := (index_facts c.input).2
+    split
+    · rename_i h; exact hlt _ h
+    · exact hlt 0 hn0
+  refine next_spec base c entry _ _ 0x1d8#64 σ.k (by simp) (by simp [hrun]) hf11 hf12
+    (by regs_simp [h2]) (by omega) (by regs_simp [hinv.x0]) hp ?_
+  intro s1 hpc1 hkeep1 h2' h9 h10
+  obtain ⟨hrun1, hsp1, hr1, hv1⟩ := hkeep1
+  simp only [BitVec.reduceAdd] at hpc1
+  have hk1r : ∀ r : Reg, r ∉ [Reg.x2, .x4, .x9, .x10, .x12, .x13, .x16] →
+      s1.readReg64 r = s.readReg64 r := by
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a2, a4, a9, a10, a12, a13, a16⟩ := hr
+    rw [hr1 r (by simp [a2, a9, a10])]
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16]
+  have h41 : s1.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (σ.tape.size + 1)) := by
+    rw [hr1 .x4 (by simp)]; regs_simp []
+    exact tape_next _ _
+  have h161 : s1.readReg64 .x16 = c.tape + BitVec.ofNat 64 (8 * σ.tape.size) := by
+    rw [hr1 .x16 (by simp)]; regs_simp []
+  have hsp1' : s1.sp = s.sp := by rw [hsp1]; simp
+  have hv1' : ∀ i, s1.readVReg128 i = s.readVReg128 i := by intro i; rw [hv1]; simp
+  have hrun1' := hrun1
+  clear hr1 hsp1 hv1
+  by_cases hlt : σ.k < c.indices.size
+  · have hpk : (idxFinal c σ.k).toNat = c.indices[σ.k] := by
+      rw [idxFinal_toNat c hwf σ.k hn0]
+      simp only [hlt, ite_true, Array.getD, dif_pos hlt]
+      rfl
+    rw [hpk] at h9 h10
+    have hnx : SimdJson.Model.Stage2.next (inputOf c.input) (SimdJson.Model.Stage2.openScope σ 2) =
+        some (c.indices[σ.k], byte (inputOf c.input) c.indices[σ.k],
+          { SimdJson.Model.Stage2.openScope σ 2 with k := σ.k + 1 }) :=
+      next_some (σ := SimdJson.Model.Stage2.openScope σ 2) hlt
+    simp only [SimdJson.Model.Stage2.arrayOpen, hnx] at hres hcont
+    have hstr := hok.str_room
+    simp only [pendingStrBytes] at hstr
+    by_cases hb : byte (inputOf c.input) c.indices[σ.k] = 0x5d
+    · -- `[]`: straight to `.Larr_close` with count 0
+      simp only [hb, beq_self_eq_true, ite_true] at hres hcont
+      rw [hb] at h10
+      have hfa := stage2_fetch base stage2_decode_0xa24
+      sym_block
+      have hok' : StateOk c (inputOf c.input) .arrClose
+          { SimdJson.Model.Stage2.openScope σ 2 with k := σ.k + 1, count := 0 } := by
+        have hm1 := idx_getD_lt c (a := σ.k - 1) (b := σ.k) (by omega) hlt
+        refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
+          by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
+          by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
+          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+        simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
+        omega
+      refine hcont _ _ _ _ (Reach.here _ _) ?_
+      refine inv_open hinv hok' rfl (by simp [ctlPC]) (by simp [hrun1']) (by simp [hsp1'])
+        ?_ (fun i => by simp [hv1']) (by regs_simp [h2']) (by regs_simp [h41]) (by regs_simp [h161])
+        (by regs_simp []) (fun p hp => by simp at hp)
+      intro r hr
+      simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+      obtain ⟨a2, a4, a9, a10, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+      simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+        Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+      exact hk1r r (by simp [a2, a4, a9, a10, a12, a13, a16])
+    · -- a first element
+      simp only [hb, beq_iff_eq, ite_false] at hres hcont
+      have hw : (byte (inputOf c.input) c.indices[σ.k]).toBitVec ≠ 93#8 := by
+        intro h; apply hb; exact UInt8.toBitVec_inj.mp h
+      sym_block
+      wp_step
+      have hc : ¬ ((BitVec.zeroExtend 32 (byte (inputOf c.input) c.indices[σ.k]).toBitVec ==
+          93#32) = true) := by simp; bv_decide
+      rw [if_neg hc]
+      sym_block
+      refine dispatch_arr_spec base c entry _ _ 0x1ec#64 (byte (inputOf c.input) c.indices[σ.k]).toBitVec (by simp) (by simp [hrun1']) hf16 hf17
+        hf18 (by regs_simp [hk1r .x7 (by simp), hinv.x7]) (by regs_simp [h10])
+        (by simp [hsp1', hinv.sp]) halign ?_
+      intro s2 hpc2 hkeep2
+      obtain ⟨hrun2, hsp2, hr2, hv2⟩ := hkeep2
+      have hok' : StateOk c (inputOf c.input) (.arrValue c.indices[σ.k])
+          { SimdJson.Model.Stage2.openScope σ 2 with k := σ.k + 1, count := 1 } := by
+        have hm1 := idx_getD_lt c (a := σ.k - 1) (b := σ.k) (by omega) hlt
+        refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
+          by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
+          by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
+          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+        simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
+        omega
+      refine hcont _ _ _ _ (Reach.here _ _) ?_
+      refine inv_open hinv hok' rfl (by rw [hpc2]; simp [ctlPC, classAt]) hrun2
+        (by rw [hsp2]; simp [hsp1']) ?_ (fun i => by rw [hv2]; simp [hv1'])
+        (by rw [hr2 .x2 (by simp)]; regs_simp [h2']) (by rw [hr2 .x4 (by simp)]; regs_simp [h41])
+        (by rw [hr2 .x16 (by simp)]; regs_simp [h161]) (by rw [hr2 .x29 (by simp)]; regs_simp []) ?_
+      · intro r hr
+        simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+        obtain ⟨a2, a4, a9, a10, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+        rw [hr2 r (by simp [a11, a12])]
+        simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+          Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+        exact hk1r r (by simp [a2, a4, a9, a10, a12, a13, a16])
+      · intro p hp
+        simp only [Ctl.arrValue.injEq, reduceCtorEq, or_false] at hp
+        subst hp
+        exact ⟨by rw [hr2 .x9 (by simp)]; regs_simp [h9], by rw [hr2 .x10 (by simp)]; regs_simp [h10]⟩
+  · -- the indices are exhausted: the sentinel `[` / `{` is dispatched to an opener that rejects it
+    have hkn' : σ.k = c.indices.size := by omega
+    have hnx : SimdJson.Model.Stage2.next (inputOf c.input) (SimdJson.Model.Stage2.openScope σ 2) =
+        none := next_none (σ := SimdJson.Model.Stage2.openScope σ 2) hlt
+    simp only [SimdJson.Model.Stage2.arrayOpen, hnx] at hres
+    rw [result_fail hres]
+    have hpk : (idxFinal c σ.k).toNat = c.indices[0] := by
+      rw [idxFinal_toNat c hwf σ.k hn0]
+      simp only [hlt, ite_false, Array.getD, dif_pos hn0]
+      rfl
+    rw [hpk] at h10
+    have hroot := hok.root_open (by simp)
+    rw [idx_getD_eq c hn0] at hroot
+    have hx2' : s1.readReg64 .x2 = c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1)) := by
+      rw [h2', hkn']
+    have hx3' : s1.readReg64 .x3 = c.idx + BitVec.ofNat 64 (4 * c.indices.size) := by
+      rw [hk1r .x3 (by simp)]; exact hinv.x3
+    have hhi2 : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
+        (c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1))) = true := by
+      simp only [BitVec.ult, decide_eq_true_eq, BitVec.toNat_add, BitVec.toNat_ofNat]
+      rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
+        Nat.mod_eq_of_lt (by omega)]
+      omega
+    clear h9 h2' h2 h3 hhi
+    have hf0' := stage2_fetch base stage2_decode_0x160
+    have hf1' := stage2_fetch base stage2_decode_0x164
+    have hfa0 := stage2_fetch base stage2_decode_0xa90
+    have hfa1 := stage2_fetch base stage2_decode_0xa94
+    rcases hroot with hb0 | hb0
+    all_goals
+      rw [hb0] at h10
+      sym_block
+      refine dispatch_arr_spec base c entry _ _ 0x1ec#64 (byte (inputOf c.input) c.indices[0]).toBitVec
+        (by simp) (by simp [hrun1']) hf16 hf17 hf18 (by regs_simp [hk1r .x7 (by simp), hinv.x7])
+        (by regs_simp [h10, hb0]) (by simp [hsp1', hinv.sp]) halign ?_
+      intro s2 hpc2 hkeep2
+      obtain ⟨hrun2, hsp2, hr2, hv2⟩ := hkeep2
+      have h42 : s2.readReg64 .x2 = c.idx + BitVec.ofNat 64 (4 * (c.indices.size + 1)) := by
+        rw [hr2 .x2 (by simp)]; regs_simp [hx2']
+      have h43 : s2.readReg64 .x3 = c.idx + BitVec.ofNat 64 (4 * c.indices.size) := by
+        rw [hr2 .x3 (by simp)]; regs_simp [hx3']
+      rw [hb0] at hpc2
+      simp [arrHandler, Stage2Tables.valueClass] at hpc2
+      sym_block
+      exact fail_exit base c entry _ _ (by simp) (by simp [hrun2])
+        (by simp [hsp2, hsp1', hinv.sp]) halign
+        (by simp; rw [hr2 .x18 (by simp)]; regs_simp [hk1r .x18 (by simp)]; exact hinv.x18)
+        (fun i h1 h2 => by simp [hv2, hv1', hinv.vregs i h1 h2])
+        ⟨hinv.sized.str, hinv.sized.low, hinv.sized.gapA, hinv.sized.gapB⟩
 
 end SimdJson.Stage2
