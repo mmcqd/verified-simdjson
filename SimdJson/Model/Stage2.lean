@@ -35,8 +35,8 @@ The state `S` is the kernel's register state seen abstractly:
 | `bs`         | position of the next backslash not yet consumed by a string: `x8`   |
 
 and a control point `Ctl` is a place where the kernel dispatches (`DISPATCH_ARR`, `DISPATCH_OBJ`,
-`.Larray_continue`, `.Lobject_continue`, `.Larr_close`, `.Lobj_close`, an object key,
-`.Ldocument_end`).
+`.Larray_continue`, `.Lobject_continue`, `.Larr_close`, `.Lobj_close`, `.Ldocument_end`); each
+has exactly one code address.
 
 The model reads only the input and Stage 1's real indices. It knows nothing of the 64 padding
 bytes, the 8 sentinel index entries, the fast paths that peek at the byte after a scalar instead
@@ -72,8 +72,6 @@ inductive Ctl where
   | arrValue (p : Nat)
   /-- A member value starts at `p` (`DISPATCH_OBJ` with `w9 = p`). -/
   | objValue (p : Nat)
-  /-- A member key's opening quote is at `p` (`OBJ_KEY` with `w9 = p`). -/
-  | objKey (p : Nat)
   /-- After an array element (`.Larray_continue`). -/
   | arrCont
   /-- After a member value (`.Lobject_continue`). -/
@@ -271,12 +269,27 @@ def arrayOpen (inp : Input) (s : S) (ctx : Nat) : Outcome :=
     if b == 0x5d then .next .arrClose { s with count := 0 }       -- ']'
     else .next (.arrValue p) { s with count := 1 }
 
+/-- `OBJ_KEY`: a member key whose opening quote is at `p`, then `:`, then the first token of the
+    member's value. -/
+def key (inp : Input) (s : S) (p : Nat) : Outcome :=
+  match stringAt inp s p with
+  | none => .fail
+  | some s =>
+    match next inp s with
+    | none => .fail
+    | some (_, b, s) =>
+      if b != 0x3a then .fail                                     -- ':'
+      else
+        match next inp s with
+        | none => .fail
+        | some (p, _, s) => .next (.objValue p) s
+
 /-- `OBJECT_OPEN`: open the scope, then expect a key or `}`. -/
 def objectOpen (inp : Input) (s : S) (ctx : Nat) : Outcome :=
   match next inp (openScope s ctx) with
   | none => .fail
   | some (p, b, s) =>
-    if b == 0x22 then .next (.objKey p) { s with count := 1 }     -- '"'
+    if b == 0x22 then key inp { s with count := 1 } p             -- '"'
     else if b == 0x7d then .next .objClose { s with count := 0 }  -- '}'
     else .fail
 
@@ -309,18 +322,6 @@ def step (inp : Input) (c : Ctl) (s : S) : Outcome :=
   match c with
   | .arrValue p => value inp s p 1 .arrCont
   | .objValue p => value inp s p 2 .objCont
-  | .objKey p =>
-    match stringAt inp s p with
-    | none => .fail
-    | some s =>
-      match next inp s with
-      | none => .fail
-      | some (_, b, s) =>
-        if b != 0x3a then .fail                                   -- ':'
-        else
-          match next inp s with
-          | none => .fail
-          | some (p, _, s) => .next (.objValue p) s
   | .arrCont =>
     match next inp s with
     | none => .fail
@@ -338,7 +339,7 @@ def step (inp : Input) (c : Ctl) (s : S) : Outcome :=
       if b == 0x2c then                                           -- ','
         match next inp { s with count := s.count + 1 } with
         | none => .fail
-        | some (p, b, s) => if b == 0x22 then .next (.objKey p) s else .fail
+        | some (p, b, s) => if b == 0x22 then key inp s p else .fail
       else if b == 0x7d then .next .objClose s                    -- '}'
       else .fail
   | .arrClose => closeScope s Tape.tagArrayOpen Tape.tagArrayClose
@@ -392,6 +393,26 @@ def iterate (inp : Input) : Nat → Outcome → Option (Array UInt64 × Array UI
 def run (inp : Input) : Option (Array UInt64 × Array UInt8) :=
   iterate inp (2 * inp.idx.size + 4) (start inp)
 
+/-! ## The model's result as a relation
+
+`run` bounds the iteration with fuel so that it is a total function. The machine-code proof
+follows the kernel however long it runs, so it is stated against the relation `Result` instead;
+`RunResultStatement` says the two agree. -/
+
+/-- `Result inp o r`: iterating `step` from outcome `o` ends in `r` (`none` = the kernel returns
+    `-1`; `some (tape, str)` = it returns `tape.size` having written these). -/
+inductive Result (inp : Input) : Outcome → Option (Array UInt64 × Array UInt8) → Prop
+  | fail : Result inp .fail none
+  | done (tape : Array UInt64) (str : Array UInt8) : Result inp (.done tape str) (some (tape, str))
+  | next {c : Ctl} {s : S} {r : Option (Array UInt64 × Array UInt8)} :
+      Result inp (step inp c s) r → Result inp (.next c s) r
+
+/-- `Reach inp o x`: the control point and state `x` occurs when iterating `step` from `o`
+    (including `o` itself, if it is one). -/
+inductive Reach (inp : Input) : Outcome → Ctl × S → Prop
+  | here (c : Ctl) (s : S) : Reach inp (.next c s) (c, s)
+  | later {c : Ctl} {s : S} {x : Ctl × S} : Reach inp (step inp c s) x → Reach inp (.next c s) x
+
 /-! ## What is to be proved about the model -/
 
 /-- The input Stage 2 receives after a successful Stage 1 on `input`. -/
@@ -404,6 +425,7 @@ def inputOf (input : ByteArray) : Input :=
     model's bytes in the string buffer; otherwise the model fails. -/
 def ModelCorrectStatement : Prop :=
   ∀ input : ByteArray,
+    input.size < 2 ^ 31 →
     isValidUtf8 input = true → (stage1IndexGlobal input).unclosedString = false →
     match (parseJson input).bind toDom with
     | some v =>
@@ -411,5 +433,19 @@ def ModelCorrectStatement : Prop :=
         ∀ strbuf : ByteArray, strbuf.data.extract 0 str.size = str →
           decodeTape { words := tape, strbuf := strbuf } = some v
     | none => run (inputOf input) = none
+
+/-- **The fuel in `run` is enough** (to be proved; pure): iterating `step` from `start` always
+    ends, in what `run` returns. -/
+def RunResultStatement : Prop :=
+  ∀ inp : Input, Result inp (start inp) (run inp)
+
+/-- **What the machine-code proof needs to know about Stage 1's indices** (to be proved; pure,
+    from the definition of `stage1IndexGlobal`): they are strictly increasing positions inside
+    the input. -/
+def IndexFactsStatement : Prop :=
+  ∀ input : ByteArray,
+    let idx := (stage1IndexGlobal input).indices
+    (∀ (i j : Nat) (hij : i < j) (hj : j < idx.size), idx[i]'(Nat.lt_trans hij hj) < idx[j]) ∧
+    (∀ (j : Nat) (hj : j < idx.size), idx[j] < input.size)
 
 end SimdJson.Model.Stage2
