@@ -448,4 +448,26 @@ def IndexFactsStatement : Prop :=
     (∀ (i j : Nat) (hij : i < j) (hj : j < idx.size), idx[i]'(Nat.lt_trans hij hj) < idx[j]) ∧
     (∀ (j : Nat) (hj : j < idx.size), idx[j] < input.size)
 
+/-- The six structural characters `{ } [ ] : ,`. -/
+def isStructural (b : UInt8) : Bool :=
+  b == 0x7b || b == 0x7d || b == 0x5b || b == 0x5d || b == 0x3a || b == 0x2c
+
+/-- A byte that continues a scalar token as Stage 1 sees it: not whitespace, not structural, not
+    a quote, not a backslash. -/
+def isScalarByte (b : UInt8) : Bool :=
+  !(b == 0x20 || b == 0x09 || b == 0x0a || b == 0x0d) && !isStructural b && b != 0x22 && b != 0x5c
+
+/-- **The index entry after a scalar** (to be proved; pure, from the definition of
+    `stage1IndexGlobal`). If index entry `j` is the start of a run of scalar bytes that extends to
+    position `t`, and the byte at `t` is a structural character, then the next index entry exists
+    and is `t`. This is what lets the kernel, having parsed a number or literal and seen `,`,
+    `]` or `}` right after it in the text, skip that index entry without reading it. -/
+def IndexAfterScalarStatement : Prop :=
+  ∀ input : ByteArray,
+    let idx := (stage1IndexGlobal input).indices
+    ∀ (j : Nat) (hj : j < idx.size) (t : Nat), idx[j] < t → t < input.size →
+      (∀ i, idx[j] ≤ i → i < t → isScalarByte (input.data.getD i 0) = true) →
+      isStructural (input.data.getD t 0) = true →
+      ∃ hj' : j + 1 < idx.size, idx[j + 1] = t
+
 end SimdJson.Model.Stage2
