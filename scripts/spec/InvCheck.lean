@@ -18,6 +18,19 @@ def pendingStrBytes : Ctl → Nat
 def isDocEnd : Ctl → Bool
   | .docEnd => true | _ => false
 
+/-- `ScopeChain tape k s`, checked along the innermost `fuel` links (the whole chain when it is
+    shorter; walking all of a 100,000-deep chain at every control point would be quadratic). -/
+def chainOk (tape : Array UInt64) (k : Nat) : Nat → Nat → Bool
+  | 0, _ => true
+  | fuel + 1, s =>
+    let w := (tape.getD s 0).toNat
+    let cnt := w / 2 ^ 40
+    let dist := w / 8 % 2 ^ 37
+    let ctx := w % 8
+    s < tape.size && cnt ≤ k &&
+      (if ctx == 0 then 1 ≤ s && dist ≤ s
+       else (ctx == 1 || ctx == 2) && 1 ≤ dist && dist < s && chainOk tape k fuel (s - dist))
+
 def violations (inp : Input) (c : Ctl) (s : S) : List String :=
   let b0 := byte inp (inp.idx.getD 0 0)
   (if 1 ≤ s.k then [] else ["k_pos"]) ++
@@ -28,6 +41,13 @@ def violations (inp : Input) (c : Ctl) (s : S) : List String :=
   (if s.count ≤ s.k then [] else ["count_le"]) ++
   (if s.str.size + pendingStrBytes c ≤ 3 * (inp.idx.getD (s.k - 1) 0 + 1) then [] else ["str_room"]) ++
   (if s.bs ≤ inp.bytes.size then [] else ["bs_le"]) ++
+  -- (the scan is linear in the input, so only on inputs of moderate size)
+  (if inp.bytes.size > 20000 || s.bs ≤ firstBackslash inp (inp.idx.getD (s.k - 1) 0) then [] else ["bs_first"]) ++
+  (match c with
+   | .arrValue p => if inp.idx.getD (s.k - 1) 0 == p then [] else ["value_at"]
+   | .objValue p => if inp.idx.getD (s.k - 1) 0 == p then [] else ["value_at"]
+   | _ => []) ++
+  (if isDocEnd c || chainOk s.tape s.k 300 s.scope then [] else ["chain"]) ++
   (if isDocEnd c || b0 == 0x5b || b0 == 0x7b then [] else ["root_open"])
 
 def main (args : List String) : IO Unit := do

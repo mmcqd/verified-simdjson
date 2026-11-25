@@ -161,6 +161,30 @@ def pendingWords : Ctl → Nat
   | .objClose => 1
   | _ => 0
 
+/-- The three fields of a back-link slot word (written by `openScope`, read by `closeScope`):
+    the parent's count saturated at `0xffffff`, the distance in words to the parent's slot, and
+    the parent's context (`0` root, `1` array, `2` object). -/
+def linkCount (w : UInt64) : Nat := w.toNat / 2 ^ 40
+def linkDist (w : UInt64) : Nat := w.toNat / 8 % 2 ^ 37
+def linkCtx (w : UInt64) : Nat := w.toNat % 8
+
+/-- **The open containers form a well-formed chain** through their back-link slots: slot `s`
+    (the innermost open container) is a real tape slot; its saved count is at most the number of
+    indices consumed; and either it is the root container (context `0`; closing it ends the
+    document) or its context is array/object and its distance leads to another slot of the
+    chain, strictly below it and at or above slot `1`. A close reads exactly these fields. -/
+inductive ScopeChain (tape : Array UInt64) (k : Nat) : Nat → Prop
+  | root {s : Nat} (hs : 1 ≤ s) (hlt : s < tape.size)
+      (hctx : linkCtx (tape.getD s 0) = 0)
+      (hcnt : linkCount (tape.getD s 0) ≤ k)
+      (hdist : linkDist (tape.getD s 0) ≤ s) : ScopeChain tape k s
+  | inner {s : Nat} (hlt : s < tape.size)
+      (hctx : linkCtx (tape.getD s 0) = 1 ∨ linkCtx (tape.getD s 0) = 2)
+      (hcnt : linkCount (tape.getD s 0) ≤ k)
+      (hdist : 1 ≤ linkDist (tape.getD s 0))
+      (hbelow : linkDist (tape.getD s 0) < s)
+      (parent : ScopeChain tape k (s - linkDist (tape.getD s 0))) : ScopeChain tape k s
+
 /-- String-buffer slack reserved at a control point (see `StateOk.str_room`). -/
 def pendingStrBytes : Ctl → Nat
   | .arrValue _ => 3
@@ -182,6 +206,13 @@ structure StateOk (c : Call) (inp : Input) (ctl : Ctl) (σ : S) : Prop where
       a string about to be copied, not counting that index. -/
   str_room : σ.str.size + pendingStrBytes ctl ≤ 3 * (inp.idx.getD (σ.k - 1) 0 + 1)
   bs_le : σ.bs ≤ inp.bytes.size
+  /-- The backslash cursor is the first backslash not yet consumed: there is none from the last
+      index read up to it. -/
+  bs_first : ∀ i, inp.idx.getD (σ.k - 1) 0 ≤ i → i < σ.bs → byte inp i ≠ 0x5c
+  /-- At a value, its position is the index entry just read. -/
+  value_at : ∀ p, ctl = .arrValue p ∨ ctl = .objValue p → inp.idx.getD (σ.k - 1) 0 = p
+  /-- Inside a container, the open containers' back-links are consistent. -/
+  chain : ctl ≠ .docEnd → ScopeChain σ.tape σ.k σ.scope
   /-- Inside a container the document starts with `[` or `{` (so the sentinels read as one). -/
   root_open : ctl ≠ .docEnd → byte inp (inp.idx.getD 0 0) = 0x5b ∨ byte inp (inp.idx.getD 0 0) = 0x7b
 

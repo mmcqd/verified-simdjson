@@ -21,7 +21,7 @@ namespace SimdJson.Stage2
 open Arm64 ProofLib ProofLib.ProgramReflection SimdJson.Spec SimdJson.Format SimdJson.Generated
 open SimdJson.Model.Stage2 (Input S Ctl Outcome Result Reach inputOf step start byte index_facts)
 open SimdJson.Proofs.Stage2Prog
-open SimdJson.Proofs.Stage1Loop (u64Buf u64Buf_focus u64Buf_unfocus u64BufRest u64Set)
+open SimdJson.Proofs.Stage1Loop (u64Buf u64Buf_focus u64Buf_unfocus u64BufRest u64Set u64Buf_congr)
 open SimdJson.Proofs.FlattenAsm (u32Buf u32Bytes)
 open SimdJson.Proofs.NeonSteps (lane8 lane64 splat8 zipSimdLanes_16b)
 
@@ -1057,6 +1057,94 @@ theorem dispatch_arr_spec {target_pc : BitVec 64} {post : State → SepProp → 
   simp only [Arm64.State.readReg64_setPC, Arm64.State.readReg64_writeReg64_ne _ _ _ _ h11,
     Arm64.State.readReg64_writeReg64_ne _ _ _ _ h12]
 
+/-! ## The scope chain -/
+
+theorem ScopeChain.pos {tape : Array UInt64} {k s : Nat} (h : ScopeChain tape k s) : 1 ≤ s := by
+  cases h with
+  | root hs => exact hs
+  | inner _ _ _ hdist hbelow => omega
+
+theorem ScopeChain.lt {tape : Array UInt64} {k s : Nat} (h : ScopeChain tape k s) :
+    s < tape.size := by
+  cases h with
+  | root _ hlt => exact hlt
+  | inner hlt => exact hlt
+
+theorem ScopeChain.mono_k {tape : Array UInt64} {k k' s : Nat} (h : ScopeChain tape k s)
+    (hk : k ≤ k') : ScopeChain tape k' s := by
+  induction h with
+  | root hs hlt hctx hcnt hdist => exact .root hs hlt hctx (by omega) hdist
+  | inner hlt hctx hcnt hdist hbelow _ ih => exact .inner hlt hctx (by omega) hdist hbelow ih
+
+/-- A chain only looks at slots `≤ s`; changing the tape elsewhere keeps it. -/
+theorem ScopeChain.congr {tape tape' : Array UInt64} {k s : Nat} (h : ScopeChain tape k s)
+    (hsz : s < tape'.size) (heq : ∀ i, i ≤ s → tape'.getD i 0 = tape.getD i 0) :
+    ScopeChain tape' k s := by
+  induction h with
+  | @root s0 hs hlt hctx hcnt hdist =>
+    rw [← heq s0 (Nat.le_refl _)] at hctx hcnt hdist
+    exact .root hs hsz hctx hcnt hdist
+  | @inner s0 hlt hctx hcnt hdist hbelow _ ih =>
+    have e := heq s0 (Nat.le_refl _)
+    rw [← e] at hctx hcnt hdist hbelow
+    refine .inner hsz hctx hcnt hdist hbelow ?_
+    rw [e]
+    exact ih (by omega) (fun i hi => heq i (by omega))
+
+theorem ScopeChain.push {tape : Array UInt64} {k s : Nat} (h : ScopeChain tape k s) (w : UInt64) :
+    ScopeChain (tape.push w) k s := by
+  have hl := h.lt
+  refine h.congr (by simp; omega) ?_
+  intro i hi
+  unfold Array.getD
+  rw [dif_pos (by simp; omega), dif_pos (by omega)]
+  show (tape.push w)[i]'(by simp; omega) = tape[i]'(by omega)
+  exact Array.getElem_push_lt (by omega)
+
+theorem ScopeChain.setAbove {tape : Array UInt64} {k s j : Nat} (h : ScopeChain tape k s)
+    (hj : s < j) (w : UInt64) : ScopeChain (tape.setIfInBounds j w) k s := by
+  have hl := h.lt
+  refine h.congr (by simp; omega) ?_
+  intro i hi
+  unfold Array.getD
+  rw [dif_pos (by simp; omega), dif_pos (by omega)]
+  show (tape.setIfInBounds j w)[i]'(by simp; omega) = tape[i]'(by omega)
+  exact Array.getElem_setIfInBounds_ne (by omega) (by omega)
+
+/-- The fields of a back-link word. -/
+theorem link_fields (a b c : Nat) (ha : a < 2 ^ 24) (hb : b < 2 ^ 37) (hc : c < 8) :
+    linkCount (UInt64.ofNat (a * 2 ^ 40 + b * 8 + c)) = a ∧
+    linkDist (UInt64.ofNat (a * 2 ^ 40 + b * 8 + c)) = b ∧
+    linkCtx (UInt64.ofNat (a * 2 ^ 40 + b * 8 + c)) = c := by
+  have hN : (UInt64.ofNat (a * 2 ^ 40 + b * 8 + c)).toNat = a * 2 ^ 40 + b * 8 + c := by
+    rw [UInt64.toNat_ofNat']; omega
+  unfold linkCount linkDist linkCtx
+  rw [hN]
+  omega
+
+/-- `openScope` with context `1` or `2` extends the chain. -/
+theorem ScopeChain.openScope {tape : Array UInt64} {k k' s : Nat} (h : ScopeChain tape k s)
+    (cnt ctx : Nat) (hctx : ctx = 1 ∨ ctx = 2) (hcnt : cnt ≤ k') (hk : k ≤ k')
+    (hsz : tape.size < 2 ^ 37) :
+    ScopeChain (tape.push (UInt64.ofNat (min cnt Tape.maxCount * 2 ^ 40 + (tape.size - s) * 8 + ctx)))
+      k' tape.size := by
+  have hs1 := h.pos
+  have hl := h.lt
+  obtain ⟨f1, f2, f3⟩ := link_fields (min cnt Tape.maxCount) (tape.size - s) ctx
+    (by simp [Tape.maxCount]; omega) (by omega) (by omega)
+  have hg : (tape.push (UInt64.ofNat (min cnt Tape.maxCount * 2 ^ 40 + (tape.size - s) * 8 + ctx))).getD
+      tape.size 0 = UInt64.ofNat (min cnt Tape.maxCount * 2 ^ 40 + (tape.size - s) * 8 + ctx) := by
+    unfold Array.getD
+    rw [dif_pos (by simp)]
+    exact Array.getElem_push_eq
+  refine .inner (by simp) ?_ ?_ ?_ ?_ ?_ <;> rw [hg]
+  · rw [f3]; exact hctx
+  · rw [f1]; have := Nat.min_le_left cnt Tape.maxCount; omega
+  · rw [f2]; omega
+  · rw [f2]; omega
+  · rw [f2, show tape.size - (tape.size - s) = s by omega]
+    exact (h.mono_k hk).push _
+
 /-! ## `arr_cont` -/
 
 /-- **`DISPATCH_OBJ`** (`ldrb w11, [x7, x10]; ldr x12, [x24, x11, lsl #3]; br x12`) at
@@ -1183,6 +1271,18 @@ theorem idx_getD_eq (c : Call) {a : Nat} (ha : a < c.indices.size) :
     (inputOf c.input).idx.getD a 0 = c.indices[a] := by
   show c.indices.getD a 0 = _
   simp only [Array.getD, dif_pos ha]; rfl
+
+/-- `bs_first` survives consuming more indices (the lower bound only grows). -/
+theorem bs_first_of {c : Call} {ctl : Ctl} {σ : S} (hok : StateOk c (inputOf c.input) ctl σ)
+    (k' : Nat) (hk : σ.k ≤ k') (hk' : k' ≤ c.indices.size) :
+    ∀ i, (inputOf c.input).idx.getD (k' - 1) 0 ≤ i → i < σ.bs → byte (inputOf c.input) i ≠ 0x5c := by
+  intro i hi hb
+  refine hok.bs_first i ?_ hb
+  have h1 := hok.k_pos
+  by_cases he : σ.k - 1 = k' - 1
+  · rw [he]; exact hi
+  · have := idx_getD_lt c (a := σ.k - 1) (b := k' - 1) (by omega) (by omega)
+    omega
 
 theorem arr_cont : ArrContStatement := by
   intro base c entry ctl σ d s r hwf happ hinv hres hcont
@@ -1318,7 +1418,12 @@ theorem arr_cont : ArrContStatement := by
           refine ⟨by simp, by show σ.k + 1 + 1 ≤ c.indices.size; omega,
             by simp [pendingWords]; omega, hok.tape_pos, hok.scope_lt,
             by simp; have := hok.count_le; omega, ?_, hok.bs_le,
-            fun _ => hok.root_open (by simp)⟩
+            bs_first_of hok _ (by simp; omega) (by simp; omega),
+            fun p hp => by
+              simp only [Ctl.arrValue.injEq, reduceCtorEq, or_false] at hp
+              subst hp; show (inputOf c.input).idx.getD (σ.k + 1 + 1 - 1) 0 = _
+              rw [show σ.k + 1 + 1 - 1 = σ.k + 1 by omega, idx_getD_eq c hlt2],
+            fun _ => (hok.chain (by simp)).mono_k (by simp; omega), fun _ => hok.root_open (by simp)⟩
           simp only [pendingStrBytes, Nat.add_sub_cancel]
           omega
         refine hcont _ _ d _ (Reach.here _ _) ?_
@@ -1404,7 +1509,8 @@ theorem arr_cont : ArrContStatement := by
           refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
             by simp [pendingWords]; omega, hok.tape_pos,
             hok.scope_lt, by simp; have := hok.count_le; omega, ?_, hok.bs_le,
-            fun _ => hok.root_open (by simp)⟩
+            bs_first_of hok _ (by simp) (by simp; omega), fun p hp => by simp at hp,
+            fun _ => (hok.chain (by simp)).mono_k (by simp), fun _ => hok.root_open (by simp)⟩
           simp only [pendingStrBytes, Nat.add_sub_cancel]
           omega
         refine hcont .arrClose { σ with k := σ.k + 1 } d _ (Reach.here _ _) ?_
@@ -1601,6 +1707,9 @@ theorem arr_open_array : ArrOpenArrayStatement := by
   have hm : σ.tape.size < c.tapeCap := by omega
   have hscm := hok.scope_lt
   have hcnt := hok.count_le
+  have hchainO : ScopeChain (SimdJson.Model.Stage2.openScope σ 1).tape (σ.k + 1)
+      (SimdJson.Model.Stage2.openScope σ 1).scope :=
+    (hok.chain (by simp)).openScope σ.count 1 (by simp) (by omega) (by omega) (by omega)
   have hstep : step (inputOf c.input) (.arrValue p0) σ =
       SimdJson.Model.Stage2.arrayOpen (inputOf c.input) σ 1 := value_open _ _ _ _ _ happ
   rw [hstep] at hres hcont
@@ -1697,7 +1806,8 @@ theorem arr_open_array : ArrOpenArrayStatement := by
         refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
           by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
           by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
-          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+          by simp, ?_, hok.bs_le, bs_first_of hok _ (by simp) (by simp; omega),
+          fun p hp => by simp at hp, fun _ => hchainO, fun _ => hok.root_open (by simp)⟩
         simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
         omega
       refine hcont _ _ _ _ (Reach.here _ _) ?_
@@ -1731,7 +1841,12 @@ theorem arr_open_array : ArrOpenArrayStatement := by
         refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
           by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
           by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
-          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+          by simp, ?_, hok.bs_le, bs_first_of hok _ (by simp) (by simp; omega),
+          fun p hp => by
+            simp only [Ctl.arrValue.injEq, reduceCtorEq, or_false] at hp
+            subst hp; show (inputOf c.input).idx.getD (σ.k + 1 - 1) 0 = _
+            rw [Nat.add_sub_cancel, idx_getD_eq c hlt],
+          fun _ => hchainO, fun _ => hok.root_open (by simp)⟩
         simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
         omega
       refine hcont _ _ _ _ (Reach.here _ _) ?_
@@ -1822,6 +1937,9 @@ theorem obj_open_array : ObjOpenArrayStatement := by
   have hm : σ.tape.size < c.tapeCap := by omega
   have hscm := hok.scope_lt
   have hcnt := hok.count_le
+  have hchainO : ScopeChain (SimdJson.Model.Stage2.openScope σ 2).tape (σ.k + 1)
+      (SimdJson.Model.Stage2.openScope σ 2).scope :=
+    (hok.chain (by simp)).openScope σ.count 2 (by simp) (by omega) (by omega) (by omega)
   have hstep : step (inputOf c.input) (.objValue p0) σ =
       SimdJson.Model.Stage2.arrayOpen (inputOf c.input) σ 2 := value_open _ _ _ _ _ happ
   rw [hstep] at hres hcont
@@ -1918,7 +2036,8 @@ theorem obj_open_array : ObjOpenArrayStatement := by
         refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
           by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
           by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
-          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+          by simp, ?_, hok.bs_le, bs_first_of hok _ (by simp) (by simp; omega),
+          fun p hp => by simp at hp, fun _ => hchainO, fun _ => hok.root_open (by simp)⟩
         simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
         omega
       refine hcont _ _ _ _ (Reach.here _ _) ?_
@@ -1952,7 +2071,12 @@ theorem obj_open_array : ObjOpenArrayStatement := by
         refine ⟨by simp, by show σ.k + 1 ≤ c.indices.size; omega,
           by simp [pendingWords, SimdJson.Model.Stage2.openScope]; omega,
           by simp [SimdJson.Model.Stage2.openScope], by simp [SimdJson.Model.Stage2.openScope],
-          by simp, ?_, hok.bs_le, fun _ => hok.root_open (by simp)⟩
+          by simp, ?_, hok.bs_le, bs_first_of hok _ (by simp) (by simp; omega),
+          fun p hp => by
+            simp only [Ctl.arrValue.injEq, reduceCtorEq, or_false] at hp
+            subst hp; show (inputOf c.input).idx.getD (σ.k + 1 - 1) 0 = _
+            rw [Nat.add_sub_cancel, idx_getD_eq c hlt],
+          fun _ => hchainO, fun _ => hok.root_open (by simp)⟩
         simp only [pendingStrBytes, Nat.add_sub_cancel, SimdJson.Model.Stage2.openScope]
         omega
       refine hcont _ _ _ _ (Reach.here _ _) ?_
@@ -2020,5 +2144,573 @@ theorem obj_open_array : ObjOpenArrayStatement := by
         (by simp; rw [hr2 .x18 (by simp)]; regs_simp [hk1r .x18 (by simp)]; exact hinv.x18)
         (fun i h1 h2 => by simp [hv2, hv1', hinv.vregs i h1 h2])
         ⟨hinv.sized.str, hinv.sized.low, hinv.sized.gapA, hinv.sized.gapB⟩
+
+/-! ## Closes: two tape cells `i < j` -/
+
+/-- `u64Buf a cap f` without cells `i < j`. -/
+def TwoRestIJ (a : BitVec 64) (cap i j : Nat) (f : Nat → BitVec 64) : SepProp :=
+  u64BufRest a j i f ∗
+    u64Buf (a + BitVec.ofNat 64 (8 * (j + 1))) (cap - (j + 1)) (fun t => f (j + 1 + t))
+
+theorem u64Buf_unfocus2 (a : BitVec 64) (cap i j : Nat) (f : Nat → BitVec 64) (wi wj : BitVec 64)
+    (hij : i < j) (hj : j < cap) :
+    ((a + BitVec.ofNat 64 (8 * i)) ↦₆₄ wi) ∗ ((a + BitVec.ofNat 64 (8 * j)) ↦₆₄ wj) ∗
+        TwoRestIJ a cap i j f =
+      u64Buf a cap (u64Set (u64Set f i wi) j wj) := by
+  rw [u64Buf_focus a cap j _ hj]
+  simp only [u64BufRest]
+  have e1 : u64Buf a j (u64Set (u64Set f i wi) j wj) = u64Buf a j (u64Set f i wi) :=
+    u64Buf_congr _ _ _ _ (fun t ht => by simp [u64Set, show t ≠ j by omega])
+  rw [e1, u64Buf_focus a j i _ hij]
+  have e2 : u64BufRest a j i (u64Set f i wi) = u64BufRest a j i f := by
+    simp only [u64BufRest]
+    rw [u64Buf_congr a i (u64Set f i wi) f (fun t ht => by simp [u64Set, show t ≠ i by omega])]
+    congr 2; funext t; simp only [u64Set]; rw [if_neg (by omega)]
+  have e3 : (fun t => u64Set (u64Set f i wi) j wj (j + 1 + t)) = (fun t => f (j + 1 + t)) := by
+    funext t; simp only [u64Set]
+    rw [if_neg (by omega), if_neg (by omega)]
+  have e4 : u64Set (u64Set f i wi) j wj j = wj := by simp [u64Set]
+  have e5 : u64Set f i wi i = wi := by simp [u64Set]
+  rw [e2, e3, e4, e5]
+  unfold TwoRestIJ
+  ac_rfl
+
+theorem u64Buf_focus2 (a : BitVec 64) (cap i j : Nat) (f : Nat → BitVec 64)
+    (hij : i < j) (hj : j < cap) :
+    u64Buf a cap f = ((a + BitVec.ofNat 64 (8 * i)) ↦₆₄ f i) ∗
+      ((a + BitVec.ofNat 64 (8 * j)) ↦₆₄ f j) ∗ TwoRestIJ a cap i j f := by
+  rw [u64Buf_unfocus2 a cap i j f (f i) (f j) hij hj]
+  congr 1; funext t; simp only [u64Set]
+  by_cases h1 : t = j
+  · subst h1; simp
+  · by_cases h2 : t = i
+    · subst h2; simp [h1]
+    · simp [h1, h2]
+
+/-- `LiveMemory` without tape cells `i < j`. -/
+def LiveTape2Rest (base : BitVec 64) (c : Call) (entry : State) (d : Data) (i j : Nat) : SepProp :=
+  TwoRestIJ c.tape c.tapeCap i j d.tape ∗ ReadOnlyMemory c ∗
+    u32Buf c.idx (c.indices.size + 8) (idxFinal c) ∗ (c.strbuf ↦ₛ d.str) ∗ FrameMemory base entry d
+
+theorem live_tape2_split (base : BitVec 64) (c : Call) (entry : State) (d : Data) (i j : Nat)
+    (hij : i < j) (hj : j < c.tapeCap) :
+    LiveMemory base c entry d =
+      ((c.tape + BitVec.ofNat 64 (8 * i)) ↦₆₄ d.tape i) ∗
+        ((c.tape + BitVec.ofNat 64 (8 * j)) ↦₆₄ d.tape j) ∗ LiveTape2Rest base c entry d i j := by
+  unfold LiveMemory LiveTape2Rest
+  rw [u64Buf_focus2 c.tape c.tapeCap i j d.tape hij hj]
+  ac_rfl
+
+theorem live_tape2_join (base : BitVec 64) (c : Call) (entry : State) (d : Data) (i j : Nat)
+    (hij : i < j) (hj : j < c.tapeCap) (wi wj : BitVec 64) :
+    ((c.tape + BitVec.ofNat 64 (8 * i)) ↦₆₄ wi) ∗
+        ((c.tape + BitVec.ofNat 64 (8 * j)) ↦₆₄ wj) ∗ LiveTape2Rest base c entry d i j =
+      LiveMemory base c entry { d with tape := u64Set (u64Set d.tape i wi) j wj } := by
+  unfold LiveMemory LiveTape2Rest
+  rw [← u64Buf_unfocus2 c.tape c.tapeCap i j d.tape wi wj hij hj]
+  show _ = ReadOnlyMemory c ∗ _ ∗ _ ∗ _ ∗ FrameMemory base entry d
+  ac_rfl
+
+
+theorem csel_min (cnt : Nat) (hcnt : cnt < 2 ^ 32) :
+    (if (16777215#64).ult (BitVec.ofNat 64 cnt) = true then 16777215#64
+      else BitVec.ofNat 64 cnt) = BitVec.ofNat 64 (min cnt Tape.maxCount) := by
+  have h1 : (16777215#64).ult (BitVec.ofNat 64 cnt) = decide (16777215 < cnt) := by
+    simp [BitVec.ult, Nat.mod_eq_of_lt (show cnt < 2 ^ 64 by omega)]
+  rw [h1]
+  by_cases h : 16777215 < cnt
+  · simp [h, Tape.maxCount]; rw [Nat.min_eq_right (by omega)]
+  · simp [h, Tape.maxCount]; rw [Nat.min_eq_left (by omega)]
+
+theorem or3_add (X Y T : BitVec 64) (hX : X < 0x100000000#64) (hY : Y < 0x1000000#64)
+    (hT : T &&& 0x00ffffffffffffff#64 = 0#64) : (X ||| Y <<< 32 ||| T) = X + Y <<< 32 + T := by
+  bv_decide
+
+/-- The open word `.Larr_close` / `.Lobj_close` writes over the slot. -/
+theorem open_word_eq (tape : BitVec 64) (m cnt : Nat) (tag : UInt8) (tg : BitVec 64)
+    (hT : tg &&& 0x00ffffffffffffff#64 = 0#64) (htn : tg.toNat = tag.toNat * 2 ^ 56)
+    (hm : m + 1 < 2 ^ 32) (hcnt : cnt < 2 ^ 32) :
+    ((tape + BitVec.ofNat 64 (8 * m) - tape) >>> 3 + 1#64 |||
+        (if (16777215#64).ult (BitVec.ofNat 64 cnt) = true then 16777215#64
+          else BitVec.ofNat 64 cnt) <<< 32 ||| tg) =
+      (Tape.openWord tag cnt m).toBitVec := by
+  rw [csel_min cnt hcnt]
+  have hA : (tape + BitVec.ofNat 64 (8 * m) - tape) >>> 3 + 1#64 = BitVec.ofNat 64 (m + 1) := by
+    rw [BitVec.add_comm tape, BitVec.add_sub_cancel]
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_ushiftRight, BitVec.toNat_add, Nat.shiftRight_eq_div_pow]
+    omega
+  have ht := tag.toNat_lt
+  have hy : min cnt Tape.maxCount < 2 ^ 24 := by simp [Tape.maxCount]; omega
+  rw [hA, or3_add _ _ _ (by rw [BitVec.lt_def]; simp; omega) (by rw [BitVec.lt_def]; simp; omega) hT]
+  have hY : BitVec.ofNat 64 (min cnt Tape.maxCount) <<< 32 =
+      BitVec.ofNat 64 (min cnt Tape.maxCount * 2 ^ 32) := by
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_shiftLeft, BitVec.toNat_ofNat, Nat.shiftLeft_eq]
+    rw [Nat.mod_eq_of_lt (a := min cnt Tape.maxCount) (by omega)]
+  have hTe : tg = BitVec.ofNat 64 (tag.toNat * 2 ^ 56) := by
+    apply BitVec.eq_of_toNat_eq; rw [htn]; simp; omega
+  rw [hY, hTe, ← BitVec.ofNat_add, ← BitVec.ofNat_add]
+  simp only [Tape.openWord, Tape.word, UInt64.toBitVec_ofNat]
+  congr 1
+  omega
+
+/-- The close word `']' << 56 | scope` / `'}' << 56 | scope`. -/
+theorem close_word_eq (tape : BitVec 64) (sc : Nat) (tag : UInt8) (tg : BitVec 64)
+    (hT : tg &&& 0x0000ffffffffffff#64 = 0#64) (htn : tg.toNat = tag.toNat * 2 ^ 56)
+    (hsc : sc < 2 ^ 32) :
+    ((tape + BitVec.ofNat 64 (8 * sc) - tape) >>> 3 &&& 281474976710655#64 ||| tg) =
+      (Tape.word tag sc).toBitVec := by
+  have hA : (tape + BitVec.ofNat 64 (8 * sc) - tape) >>> 3 = BitVec.ofNat 64 sc := by
+    rw [BitVec.add_comm tape, BitVec.add_sub_cancel]
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    omega
+  rw [hA]
+  have hX : BitVec.ofNat 64 sc < 0x100000000#64 := by rw [BitVec.lt_def]; simp; omega
+  have ht := tag.toNat_lt
+  have hor : ∀ X : BitVec 64, X < 0x100000000#64 → (X &&& 281474976710655#64 ||| tg) = X + tg := by
+    intro X hX; bv_decide
+  rw [hor _ hX]
+  have hTe : tg = BitVec.ofNat 64 (tag.toNat * 2 ^ 56) := by
+    apply BitVec.eq_of_toNat_eq; rw [htn]; simp; omega
+  rw [hTe, ← BitVec.ofNat_add]
+  simp only [Tape.word, UInt64.toBitVec_ofNat]
+  congr 1
+  omega
+
+/-- `.Lscope_end`'s new scope pointer. -/
+theorem scope_ptr_eq (tape L : BitVec 64) (sc dist : Nat) (hd : (L >>> 3 &&& 137438953471#64).toNat = dist)
+    (hle : dist ≤ sc) (hsc : sc < 2 ^ 32) :
+    tape + BitVec.ofNat 64 (8 * sc) - (L >>> 3 &&& 137438953471#64) <<< 3 =
+      tape + BitVec.ofNat 64 (8 * (sc - dist)) := by
+  apply BitVec.eq_of_toNat_eq
+  have hlt : dist < 2 ^ 37 := by rw [← hd]; have := (L >>> 3 &&& 137438953471#64).isLt; omega
+  simp only [BitVec.toNat_sub, BitVec.toNat_add, BitVec.toNat_shiftLeft, hd, BitVec.toNat_ofNat,
+    Nat.shiftLeft_eq]
+  have : tape.toNat < 2 ^ 64 := tape.isLt
+  rw [Nat.mod_eq_of_lt (a := dist * 2 ^ 3) (by omega), Nat.mod_eq_of_lt (a := 8 * sc) (by omega),
+    Nat.mod_eq_of_lt (a := 8 * (sc - dist)) (by omega)]
+  omega
+
+/-- The model state after a close (the `s'` of `closeScope`). -/
+def closed (σ : S) (ot ct : UInt8) : S :=
+  { σ with
+    tape := (σ.tape.setIfInBounds σ.scope (Tape.openWord ot σ.count σ.tape.size)).push
+      (Tape.word ct σ.scope)
+    count := (σ.tape.getD σ.scope 0).toNat / 2 ^ 40
+    scope := σ.scope - (σ.tape.getD σ.scope 0).toNat / 8 % 2 ^ 37 }
+
+theorem closeScope_eq (σ : S) (ot ct : UInt8) :
+    SimdJson.Model.Stage2.closeScope σ ot ct =
+      if (σ.tape.getD σ.scope 0).toNat % 2 = 1 then .next .arrCont (closed σ ot ct)
+      else if (σ.tape.getD σ.scope 0).toNat / 2 % 2 = 1 then .next .objCont (closed σ ot ct)
+      else .next .docEnd (closed σ ot ct) := rfl
+
+/-- `StateOk` after a close, at the continuation `ctl'` (`.arrCont`, `.objCont` or `.docEnd`);
+    inside a container the parent's chain carries over. -/
+theorem stateOk_close {c : Call} {cl ctl' : Ctl} {σ : S} (ot ct : UInt8)
+    (hok : StateOk c (inputOf c.input) cl σ) (hcl : pendingWords cl = 1)
+    (hcl' : pendingStrBytes cl = 0) (hcl0 : cl ≠ .docEnd)
+    (hp : pendingWords ctl' = 0) (hps : pendingStrBytes ctl' = 0)
+    (hin : ctl' ≠ .docEnd → linkCtx (σ.tape.getD σ.scope 0) ≠ 0) :
+    StateOk c (inputOf c.input) ctl' (closed σ ot ct) := by
+  have hch := hok.chain hcl0
+  have hroom := hok.tape_room
+  have hstr := hok.str_room
+  rw [hcl] at hroom
+  rw [hcl'] at hstr
+  have hcnt : linkCount (σ.tape.getD σ.scope 0) ≤ σ.k := by
+    cases hch with
+    | root _ _ _ hcnt => exact hcnt
+    | inner _ _ hcnt => exact hcnt
+  have hsl := hch.lt
+  refine ⟨hok.k_pos, hok.k_le, ?_, by simp [closed], ?_, hcnt, ?_, hok.bs_le, hok.bs_first,
+    fun p hp => ?_, ?_, fun h => hok.root_open hcl0⟩
+  · simp [closed, hp]; omega
+  · simp [closed]; omega
+  · simp only [closed, hps]; omega
+  · rcases hp with hp | hp <;> subst hp <;> simp [pendingWords] at hp
+  · intro h
+    have hc0 := hin h
+    cases hch with
+    | root _ _ hctx => exact absurd hctx hc0
+    | inner hlt hctx hcnt' hdist hbelow parent =>
+      show ScopeChain _ σ.k (σ.scope - linkDist (σ.tape.getD σ.scope 0))
+      exact (parent.setAbove (by omega) _).push _
+
+/-- **`Inv` after a close** (`.Larr_close` / `.Lobj_close` + `.Lscope_end`). -/
+theorem inv_close {base : BitVec 64} {c : Call} {entry : State} {ctl ctl' : Ctl} {σ : S}
+    {d : Data} {s s' : State} {ot ct : UInt8}
+    (hinv : Inv base c entry ctl σ d s) (hs1 : 1 ≤ σ.scope) (hsl : σ.scope < σ.tape.size)
+    (hok' : StateOk c (inputOf c.input) ctl' (closed σ ot ct))
+    (hpc' : s'.pc = ctlPC base (inputOf c.input) ctl') (hrun' : s'.status = .Running)
+    (hsp' : s'.sp = s.sp)
+    (hregs : ∀ r : Reg, r ∉ [Reg.x4, .x11, .x12, .x13, .x14, .x15, .x16, .x29] →
+      s'.readReg64 r = s.readReg64 r)
+    (hv : ∀ i : BitVec 5, s'.readVReg128 i = s.readVReg128 i)
+    (hx4 : s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (σ.tape.size + 1)))
+    (hx16 : s'.readReg64 .x16 = c.tape + BitVec.ofNat 64 (8 * (closed σ ot ct).scope))
+    (hx29 : s'.readReg64 .x29 = BitVec.ofNat 64 (closed σ ot ct).count)
+    (hx9 : ∀ p, ctl' = .arrValue p ∨ ctl' = .objValue p →
+      s'.readReg64 .x9 = BitVec.ofNat 64 p ∧
+      s'.readReg64 .x10 = (byte (inputOf c.input) p).toBitVec.zeroExtend 64) :
+    Inv base c entry ctl' (closed σ ot ct)
+      { d with tape := (u64Set (u64Set d.tape σ.scope (Tape.openWord ot σ.count σ.tape.size).toBitVec)
+          σ.tape.size (Tape.word ct σ.scope).toBitVec) } s' := by
+  have k : ∀ r : Reg, r ∉ [Reg.x4, .x11, .x12, .x13, .x14, .x15, .x16, .x29] →
+      s'.readReg64 r = s.readReg64 r := hregs
+  refine
+    { ok := hok',
+      sized := ⟨hinv.sized.str, hinv.sized.low, hinv.sized.gapA, hinv.sized.gapB⟩,
+      pc := hpc', running := hrun', sp := hsp'.trans hinv.sp,
+      sp_aligned := hinv.sp_aligned,
+      x18 := (k .x18 (by simp)).trans hinv.x18,
+      vregs := fun i h1 h2 => (hv i).trans (hinv.vregs i h1 h2),
+      x0 := (k .x0 (by simp)).trans hinv.x0, x1 := (k .x1 (by simp)).trans hinv.x1,
+      x2 := (k .x2 (by simp)).trans hinv.x2, x3 := (k .x3 (by simp)).trans hinv.x3,
+      x4 := by rw [hx4]; simp [closed],
+      x5 := (k .x5 (by simp)).trans hinv.x5,
+      x6 := (k .x6 (by simp)).trans hinv.x6, x7 := (k .x7 (by simp)).trans hinv.x7,
+      x16 := hx16,
+      x17 := (k .x17 (by simp)).trans hinv.x17, x28 := (k .x28 (by simp)).trans hinv.x28,
+      x8 := by rw [k .x8 (by simp)]; exact hinv.x8,
+      x29 := hx29,
+      v25 := by rw [hv]; exact hinv.v25,
+      x9 := hx9,
+      x19 := (k .x19 (by simp)).trans hinv.x19, x20 := (k .x20 (by simp)).trans hinv.x20,
+      x21 := (k .x21 (by simp)).trans hinv.x21, x22 := (k .x22 (by simp)).trans hinv.x22,
+      x23 := (k .x23 (by simp)).trans hinv.x23, x24 := (k .x24 (by simp)).trans hinv.x24,
+      x25 := (k .x25 (by simp)).trans hinv.x25, x26 := (k .x26 (by simp)).trans hinv.x26,
+      x27 := (k .x27 (by simp)).trans hinv.x27,
+      v16 := (hv _).trans hinv.v16, v17 := (hv _).trans hinv.v17, v18 := (hv _).trans hinv.v18,
+      v19 := (hv _).trans hinv.v19, v20 := (hv _).trans hinv.v20, v21 := (hv _).trans hinv.v21,
+      v22 := (hv _).trans hinv.v22, v23 := (hv _).trans hinv.v23, v24 := (hv _).trans hinv.v24,
+      tape := ?_,
+      str := hinv.str }
+  intro i hi h1
+  simp only [closed, Array.size_push, Array.size_setIfInBounds] at hi ⊢
+  simp only [u64Set]
+  by_cases he : i = σ.tape.size
+  · subst he; rw [Array.getElem_push, dif_neg (by simp)]; simp
+  · rw [if_neg he, Array.getElem_push_lt (by simp; omega)]
+    by_cases hs : i = σ.scope
+    · subst hs; simp
+    · rw [if_neg hs, Array.getElem_setIfInBounds_ne (by omega) (Ne.symm hs)]
+      exact hinv.tape i (by omega) h1
+
+theorem getLsbD0_toBitVec (w : UInt64) : w.toBitVec.getLsbD 0 = decide (w.toNat % 2 = 1) := by
+  simp [BitVec.getLsbD, Nat.testBit]
+  cases h : w.toNat % 2 == 1 <;> simp_all
+
+theorem link_dist_toNat (w : UInt64) :
+    (w.toBitVec >>> 3 &&& 137438953471#64).toNat = linkDist w := by
+  simp only [BitVec.toNat_and, BitVec.toNat_ushiftRight, linkDist, Nat.shiftRight_eq_div_pow]
+  rw [show (137438953471#64).toNat = 2 ^ 37 - 1 from rfl, Nat.and_two_pow_sub_one_eq_mod]
+  rfl
+
+theorem link_count_bv (w : UInt64) : w.toBitVec >>> 40 = BitVec.ofNat 64 (linkCount w) := by
+  apply BitVec.eq_of_toNat_eq
+  have := w.toBitVec.isLt
+  have e : w.toBitVec.toNat = w.toNat := rfl
+  simp only [BitVec.toNat_ushiftRight, linkCount, Nat.shiftRight_eq_div_pow, BitVec.toNat_ofNat]
+  rw [Nat.mod_eq_of_lt (by simp; omega)]
+  rfl
+
+theorem getLsbD1_toBitVec (w : UInt64) : w.toBitVec.getLsbD 1 = decide (w.toNat / 2 % 2 = 1) := by
+  simp [BitVec.getLsbD, Nat.testBit, Nat.shiftRight_eq_div_pow]
+  cases h : w.toNat / 2 % 2 == 1 <;> simp_all
+
+set_option maxHeartbeats 4000000 in
+theorem arr_close : ArrCloseStatement := by
+  intro base c entry ctl σ d s r hwf happ hinv hres hcont
+  subst happ
+  have halign := hinv.sp_aligned
+  have hnowrap := hwf.idx_no_wrap
+  have hok := hinv.ok
+  have hn := indices_size_le c
+  have hsz := hwf.size_lt_2GiB
+  have hk1 : 1 ≤ σ.k := hok.k_pos
+  have hkn : σ.k ≤ c.indices.size := hok.k_le
+  have hroom := hok.tape_room
+  have hcap := hwf.tape_has_room
+  simp only [pendingWords] at hroom
+  have hm : σ.tape.size < c.tapeCap := by omega
+  have hch := hok.chain (by simp)
+  have hs1 := hch.pos
+  have hsl := hch.lt
+  have hcnt := hok.count_le
+  have hL : d.tape σ.scope = (σ.tape.getD σ.scope 0).toBitVec := by
+    rw [hinv.tape σ.scope hsl hs1]; unfold Array.getD; rw [dif_pos hsl]; rfl
+  have hstep : step (inputOf c.input) .arrClose σ =
+      SimdJson.Model.Stage2.closeScope σ Tape.tagArrayOpen Tape.tagArrayClose := rfl
+  rw [hstep, closeScope_eq] at hres hcont
+  have hpc : s.pc = base + 0xa28#64 := by rw [hinv.pc]; rfl
+  have hhi : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
+      (c.idx + BitVec.ofNat 64 (4 * σ.k)) = false := by
+    simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_add, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h2 := hinv.x2
+  have h3 := hinv.x3
+  have h4 := hinv.x4
+  have h16 := hinv.x16
+  have h17 := hinv.x17
+  have h29 := hinv.x29
+  have hrun := hinv.running
+  have hf0 := stage2_fetch base stage2_decode_0xa28
+  have hf1 := stage2_fetch base stage2_decode_0xa2c
+  have hf2 := stage2_fetch base stage2_decode_0xa30
+  have hf3 := stage2_fetch base stage2_decode_0xa34
+  have hf4 := stage2_fetch base stage2_decode_0xa38
+  have hf5 := stage2_fetch base stage2_decode_0xa3c
+  have hf6 := stage2_fetch base stage2_decode_0xa40
+  have hf7 := stage2_fetch base stage2_decode_0xa44
+  have hf8 := stage2_fetch base stage2_decode_0xa48
+  have hf9 := stage2_fetch base stage2_decode_0xa4c
+  have hf10 := stage2_fetch base stage2_decode_0xa50
+  have hf11 := stage2_fetch base stage2_decode_0xa54
+  have hf12 := stage2_fetch base stage2_decode_0xa58
+  have hf13 := stage2_fetch base stage2_decode_0xa5c
+  have hf14 := stage2_fetch base stage2_decode_0xa60
+  have hf15 := stage2_fetch base stage2_decode_0xa64
+  have hf16 := stage2_fetch base stage2_decode_0xa68
+  have hf17 := stage2_fetch base stage2_decode_0xa6c
+  have hf18 := stage2_fetch base stage2_decode_0xa70
+  have hf19 := stage2_fetch base stage2_decode_0xa74
+  have hf20 := stage2_fetch base stage2_decode_0xa78
+  have hf21 := stage2_fetch base stage2_decode_0xa7c
+  have hf22 := stage2_fetch base stage2_decode_0xa80
+  unfold Run
+  rw [live_tape2_split base c entry d σ.scope σ.tape.size hsl hm, hL]
+  sym_block
+  rw [open_word_eq c.tape σ.tape.size σ.count Tape.tagArrayOpen 6557241057451442176#64 (by decide)
+      (by decide) (by omega) (by omega),
+    close_word_eq c.tape σ.scope Tape.tagArrayClose 6701356245527298048#64 (by decide) (by decide)
+      (by omega)]
+  rw [live_tape2_join base c entry d σ.scope σ.tape.size hsl hm]
+  have hdist : (σ.tape.getD σ.scope 0).toNat / 8 % 2 ^ 37 ≤ σ.scope := by
+    cases hch with
+    | root _ _ _ _ hd => exact hd
+    | inner _ _ _ _ hb => exact Nat.le_of_lt hb
+  have hx16' := scope_ptr_eq c.tape (σ.tape.getD σ.scope 0).toBitVec σ.scope _
+    (link_dist_toNat _) hdist (by omega)
+  rw [link_count_bv, hx16', tape_next]
+  wp_step
+  rw [getLsbD0_toBitVec]
+  have hctx : linkCtx (σ.tape.getD σ.scope 0) = 0 ∨ linkCtx (σ.tape.getD σ.scope 0) = 1 ∨
+      linkCtx (σ.tape.getD σ.scope 0) = 2 := by
+    cases hch with
+    | root _ _ h => exact Or.inl h
+    | inner _ h => exact Or.inr h
+  unfold linkCtx at hctx
+  rcases hctx with h0 | h1 | h2
+  · have hb0 : ¬ (σ.tape.getD σ.scope 0).toNat % 2 = 1 := by omega
+    simp only [hb0, decide_false, ite_false] at hres hcont ⊢
+    wp_step
+    rw [getLsbD1_toBitVec]
+    have hb1 : ¬ (σ.tape.getD σ.scope 0).toNat / 2 % 2 = 1 := by omega
+    simp only [hb1, decide_false, ite_false] at hres hcont ⊢
+    wp_step
+    refine hcont _ _ _ _ (Reach.here _ _) ?_
+    refine inv_close hinv hs1 hsl
+      (stateOk_close _ _ hok rfl rfl (by simp) rfl rfl (fun h => absurd rfl h))
+      (by simp [ctlPC]) (by simp [hrun]) (by simp) ?_ (fun i => by simp)
+      (by regs_simp []) (by regs_simp []; rfl) (by regs_simp []; rfl) (fun p hp => by simp at hp)
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a4, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a11, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a14,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a15, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+  · -- an array element closed: `.Larray_continue`
+    have hb0 : (σ.tape.getD σ.scope 0).toNat % 2 = 1 := by omega
+    simp only [hb0, decide_true, beq_self_eq_true, ite_true] at hres hcont ⊢
+    refine hcont _ _ _ _ (Reach.here _ _) ?_
+    refine inv_close hinv hs1 hsl
+      (stateOk_close _ _ hok rfl rfl (by simp) rfl rfl (by unfold linkCtx; omega))
+      (by simp [ctlPC]) (by simp [hrun]) (by simp) ?_ (fun i => by simp)
+      (by regs_simp []) (by regs_simp []; rfl) (by regs_simp []; rfl) (fun p hp => by simp at hp)
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a4, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a11, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a14,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a15, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+  · -- an object member closed: `.Lobject_continue`
+    have hb0 : ¬ (σ.tape.getD σ.scope 0).toNat % 2 = 1 := by omega
+    simp only [hb0, decide_false, ite_false] at hres hcont ⊢
+    wp_step
+    rw [getLsbD1_toBitVec]
+    have hb1 : (σ.tape.getD σ.scope 0).toNat / 2 % 2 = 1 := by omega
+    simp only [hb1, decide_true, ite_true] at hres hcont ⊢
+    refine hcont _ _ _ _ (Reach.here _ _) ?_
+    refine inv_close hinv hs1 hsl
+      (stateOk_close _ _ hok rfl rfl (by simp) rfl rfl (by unfold linkCtx; omega))
+      (by simp [ctlPC]) (by simp [hrun]) (by simp) ?_ (fun i => by simp)
+      (by regs_simp []) (by regs_simp []; rfl) (by regs_simp []; rfl) (fun p hp => by simp at hp)
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a4, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a11, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a14,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a15, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+
+
+set_option maxHeartbeats 4000000 in
+theorem obj_close : ObjCloseStatement := by
+  intro base c entry ctl σ d s r hwf happ hinv hres hcont
+  subst happ
+  have halign := hinv.sp_aligned
+  have hnowrap := hwf.idx_no_wrap
+  have hok := hinv.ok
+  have hn := indices_size_le c
+  have hsz := hwf.size_lt_2GiB
+  have hk1 : 1 ≤ σ.k := hok.k_pos
+  have hkn : σ.k ≤ c.indices.size := hok.k_le
+  have hroom := hok.tape_room
+  have hcap := hwf.tape_has_room
+  simp only [pendingWords] at hroom
+  have hm : σ.tape.size < c.tapeCap := by omega
+  have hch := hok.chain (by simp)
+  have hs1 := hch.pos
+  have hsl := hch.lt
+  have hcnt := hok.count_le
+  have hL : d.tape σ.scope = (σ.tape.getD σ.scope 0).toBitVec := by
+    rw [hinv.tape σ.scope hsl hs1]; unfold Array.getD; rw [dif_pos hsl]; rfl
+  have hstep : step (inputOf c.input) .objClose σ =
+      SimdJson.Model.Stage2.closeScope σ Tape.tagObjectOpen Tape.tagObjectClose := rfl
+  rw [hstep, closeScope_eq] at hres hcont
+  have hpc : s.pc = base + 0xb5c#64 := by rw [hinv.pc]; rfl
+  have hhi : (c.idx + BitVec.ofNat 64 (4 * c.indices.size)).ult
+      (c.idx + BitVec.ofNat 64 (4 * σ.k)) = false := by
+    simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_add, BitVec.toNat_ofNat]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h2 := hinv.x2
+  have h3 := hinv.x3
+  have h4 := hinv.x4
+  have h16 := hinv.x16
+  have h17 := hinv.x17
+  have h29 := hinv.x29
+  have hrun := hinv.running
+  have hg0 := stage2_fetch base stage2_decode_0xb5c
+  have hg1 := stage2_fetch base stage2_decode_0xb60
+  have hg2 := stage2_fetch base stage2_decode_0xb64
+  have hg3 := stage2_fetch base stage2_decode_0xb68
+  have hg4 := stage2_fetch base stage2_decode_0xb6c
+  have hg5 := stage2_fetch base stage2_decode_0xb70
+  have hg6 := stage2_fetch base stage2_decode_0xb74
+  have hg7 := stage2_fetch base stage2_decode_0xb78
+  have hg8 := stage2_fetch base stage2_decode_0xb7c
+  have hg9 := stage2_fetch base stage2_decode_0xb80
+  have hg10 := stage2_fetch base stage2_decode_0xb84
+  have hg11 := stage2_fetch base stage2_decode_0xb88
+  have hg12 := stage2_fetch base stage2_decode_0xb8c
+  have hg13 := stage2_fetch base stage2_decode_0xb90
+  have hg14 := stage2_fetch base stage2_decode_0xb94
+  have hg15 := stage2_fetch base stage2_decode_0xb98
+  have hf0 := stage2_fetch base stage2_decode_0xa64
+  have hf1 := stage2_fetch base stage2_decode_0xa68
+  have hf2 := stage2_fetch base stage2_decode_0xa6c
+  have hf3 := stage2_fetch base stage2_decode_0xa70
+  have hf4 := stage2_fetch base stage2_decode_0xa74
+  have hf5 := stage2_fetch base stage2_decode_0xa78
+  have hf6 := stage2_fetch base stage2_decode_0xa7c
+  have hf7 := stage2_fetch base stage2_decode_0xa80
+  unfold Run
+  rw [live_tape2_split base c entry d σ.scope σ.tape.size hsl hm, hL]
+  sym_block
+  rw [open_word_eq c.tape σ.tape.size σ.count Tape.tagObjectOpen 8863084066665136128#64 (by decide)
+      (by decide) (by omega) (by omega),
+    close_word_eq c.tape σ.scope Tape.tagObjectClose 9007199254740992000#64 (by decide) (by decide)
+      (by omega)]
+  rw [live_tape2_join base c entry d σ.scope σ.tape.size hsl hm]
+  have hdist : (σ.tape.getD σ.scope 0).toNat / 8 % 2 ^ 37 ≤ σ.scope := by
+    cases hch with
+    | root _ _ _ _ hd => exact hd
+    | inner _ _ _ _ hb => exact Nat.le_of_lt hb
+  have hx16' := scope_ptr_eq c.tape (σ.tape.getD σ.scope 0).toBitVec σ.scope _
+    (link_dist_toNat _) hdist (by omega)
+  rw [link_count_bv, hx16', tape_next]
+  wp_step
+  rw [getLsbD0_toBitVec]
+  have hctx : linkCtx (σ.tape.getD σ.scope 0) = 0 ∨ linkCtx (σ.tape.getD σ.scope 0) = 1 ∨
+      linkCtx (σ.tape.getD σ.scope 0) = 2 := by
+    cases hch with
+    | root _ _ h => exact Or.inl h
+    | inner _ h => exact Or.inr h
+  unfold linkCtx at hctx
+  rcases hctx with h0 | h1 | h2
+  · have hb0 : ¬ (σ.tape.getD σ.scope 0).toNat % 2 = 1 := by omega
+    simp only [hb0, decide_false, ite_false] at hres hcont ⊢
+    wp_step
+    rw [getLsbD1_toBitVec]
+    have hb1 : ¬ (σ.tape.getD σ.scope 0).toNat / 2 % 2 = 1 := by omega
+    simp only [hb1, decide_false, ite_false] at hres hcont ⊢
+    wp_step
+    refine hcont _ _ _ _ (Reach.here _ _) ?_
+    refine inv_close hinv hs1 hsl
+      (stateOk_close _ _ hok rfl rfl (by simp) rfl rfl (fun h => absurd rfl h))
+      (by simp [ctlPC]) (by simp [hrun]) (by simp) ?_ (fun i => by simp)
+      (by regs_simp []) (by regs_simp []; rfl) (by regs_simp []; rfl) (fun p hp => by simp at hp)
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a4, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a11, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a14,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a15, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+  · -- an array element closed: `.Larray_continue`
+    have hb0 : (σ.tape.getD σ.scope 0).toNat % 2 = 1 := by omega
+    simp only [hb0, decide_true, beq_self_eq_true, ite_true] at hres hcont ⊢
+    refine hcont _ _ _ _ (Reach.here _ _) ?_
+    refine inv_close hinv hs1 hsl
+      (stateOk_close _ _ hok rfl rfl (by simp) rfl rfl (by unfold linkCtx; omega))
+      (by simp [ctlPC]) (by simp [hrun]) (by simp) ?_ (fun i => by simp)
+      (by regs_simp []) (by regs_simp []; rfl) (by regs_simp []; rfl) (fun p hp => by simp at hp)
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a4, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a11, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a14,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a15, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
+  · -- an object member closed: `.Lobject_continue`
+    have hb0 : ¬ (σ.tape.getD σ.scope 0).toNat % 2 = 1 := by omega
+    simp only [hb0, decide_false, ite_false] at hres hcont ⊢
+    wp_step
+    rw [getLsbD1_toBitVec]
+    have hb1 : (σ.tape.getD σ.scope 0).toNat / 2 % 2 = 1 := by omega
+    simp only [hb1, decide_true, ite_true] at hres hcont ⊢
+    refine hcont _ _ _ _ (Reach.here _ _) ?_
+    refine inv_close hinv hs1 hsl
+      (stateOk_close _ _ hok rfl rfl (by simp) rfl rfl (by unfold linkCtx; omega))
+      (by simp [ctlPC]) (by simp [hrun]) (by simp) ?_ (fun i => by simp)
+      (by regs_simp []) (by regs_simp []; rfl) (by regs_simp []; rfl) (fun p hp => by simp at hp)
+    intro r hr
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+    obtain ⟨a4, a11, a12, a13, a14, a15, a16, a29⟩ := hr
+    simp only [Arm64.State.readReg64_setMem, Arm64.State.readReg64_setPC,
+      Arm64.State.readReg64_setPState, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a4,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a11, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a12,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a13, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a14,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a15, Arm64.State.readReg64_writeReg64_ne _ _ _ _ a16,
+      Arm64.State.readReg64_writeReg64_ne _ _ _ _ a29]
 
 end SimdJson.Stage2
