@@ -121,7 +121,7 @@ theorem big_mul_add_loop {target_pc : BitVec 64} {post : State → SepProp → P
     by_cases hn : n = 0
     · subst hn
       rw [if_neg (by simp [BitVec.ult]; omega)]
-      refine step_ret (by simp) (by simp [hrun]) hf9 rfl ?_
+      refine big_step_ret (by simp) (by simp [hrun]) hf9 rfl ?_
       have hi : i = 43 := by omega
       subst hi
       refine hnext _ _ _ ?_ ?_ key

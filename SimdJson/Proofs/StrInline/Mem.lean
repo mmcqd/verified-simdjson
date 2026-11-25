@@ -38,7 +38,7 @@ theorem maskBytes_getD (j : Nat) (hj : j < 64) :
     rw [List.length_replicate, List.getElem?_replicate, if_pos (by omega), if_neg h]; rfl
 
 /-- Eight input (or padding) bytes. -/
-theorem load_input64 (base : BitVec 64) (c : Call) (entry : State) (d : Data) (o : Nat)
+theorem load_input64_str (base : BitVec 64) (c : Call) (entry : State) (d : Data) (o : Nat)
     (hwf : c.WellFormed) (ho : o + 8 ≤ c.input.size + 64) :
     SepLoad64 (c.buf + BitVec.ofNat 64 o) (LiveMemory base c entry d)
       (ByteSlice.readLE (inPad c) o 8) := by

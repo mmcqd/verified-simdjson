@@ -27,7 +27,7 @@ theorem string_word (a : BitVec 64) (off : Nat) (hoff : off < 2 ^ 56) :
   rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
   omega
 
-theorem stateOk_string {c : Call} {cont : Ctl} {σ : S} {p q : Nat}
+theorem stateOk_stringI {c : Call} {cont : Ctl} {σ : S} {p q : Nat}
     (hcont : AfterScalar cont) (hok : StateOk c (inputOf c.input) cont σ)
     (hk : σ.k < c.indices.size) (hQ : c.indices[σ.k] = q) (hpq : p < q)
     (hroom : σ.str.size + 3 ≤ 3 * (p + 1)) (hcl : (contentOf c p q).length = q - p - 1)

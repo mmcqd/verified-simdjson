@@ -54,22 +54,22 @@ theorem inline_vec_spec {target_pc : BitVec 64} {post : State → SepProp → Pr
   have L1 : SepLoad64 (c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64) (LiveMemory base c entry d)
       (ByteSlice.readLE (inPad c) (p + 1) 8) := by
     rw [show c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 = c.buf + BitVec.ofNat 64 (p + 1) by bv_omega]
-    exact load_input64 base c entry d _ hwf (by omega)
+    exact load_input64_str base c entry d _ hwf (by omega)
   have L2 : SepLoad64 (c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 + 8#64) (LiveMemory base c entry d)
       (ByteSlice.readLE (inPad c) (p + 1 + 8) 8) := by
     rw [show c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 + 8#64 = c.buf + BitVec.ofNat 64 (p + 1 + 8)
       by bv_omega]
-    exact load_input64 base c entry d _ hwf (by omega)
+    exact load_input64_str base c entry d _ hwf (by omega)
   have L3 : SepLoad64 (c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 + 16#64) (LiveMemory base c entry d)
       (ByteSlice.readLE (inPad c) (p + 1 + 16) 8) := by
     rw [show c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 + 16#64 = c.buf + BitVec.ofNat 64 (p + 1 + 16)
       by bv_omega]
-    exact load_input64 base c entry d _ hwf (by omega)
+    exact load_input64_str base c entry d _ hwf (by omega)
   have L4 : SepLoad64 (c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 + 16#64 + 8#64)
       (LiveMemory base c entry d) (ByteSlice.readLE (inPad c) (p + 1 + 16 + 8) 8) := by
     rw [show c.buf + (BitVec.ofNat 64 p + 1#64) + 0#64 + 16#64 + 8#64 =
       c.buf + BitVec.ofNat 64 (p + 1 + 16 + 8) by bv_omega]
-    exact load_input64 base c entry d _ hwf (by omega)
+    exact load_input64_str base c entry d _ hwf (by omega)
   have M1 : SepLoad64 (entry.sp - 432#64 - BitVec.ofNat 64 len + 400#64)
       (LiveMemory base c entry d) (ByteSlice.readLE maskBytes (32 - len) 8) := by
     rw [show entry.sp - 432#64 - BitVec.ofNat 64 len + 400#64 =

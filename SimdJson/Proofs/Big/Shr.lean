@@ -168,7 +168,7 @@ theorem big_shr1_spec {target_pc : BitVec 64} {post : State → SepProp → Prop
   intro s1 hpc1 hk1
   have hrun1 : s1.status = .Running := hk1.1
   have h19 : s1.readReg64 .x19 = a := (hk1.2.2.1 .x19 (by simp)).trans hx19
-  refine step_ldr64_off (k := 0x2744#64) (v := f 43) hpc1 hrun1 hf1 h19
+  refine big_step_ldr64_off (k := 0x2744#64) (v := f 43) hpc1 hrun1 hf1 h19
     (bigBuf_load_eq (i := 43) (by omega) rfl (by simp [shrBelow])) rfl ?_
   show SepWP (stage2WordsProgram base) _ _ _ _
   simp only [BitVec.reduceAdd]
@@ -177,7 +177,7 @@ theorem big_shr1_spec {target_pc : BitVec 64} {post : State → SepProp → Prop
     (by simp) (by simp [hrun1]) hf3 (by regs_simp [h19]) (by regs_simp [])
     (bigBuf_store (i := 43) (by omega) rfl) rfl ?_
   intro m
-  refine step_ret (by simp) (by simp [hrun1]) hf4 rfl ?_
+  refine big_step_ret (by simp) (by simp [hrun1]) hf4 rfl ?_
   refine hnext _ _ ?_ ?_ (shr1_value f)
   · rw [State.pc_setPC]; regs_simp []; exact hk1.2.2.1 (.gpr 30#5) (by simp)
   · keeps_tac hk1

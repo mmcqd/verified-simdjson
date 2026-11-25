@@ -261,7 +261,7 @@ theorem ofNat_succ_ne_one {n : Nat} (hn : n + 1 < 2 ^ 64) :
 /-! ## Step wrappers -/
 
 /-- `ldr xt, [xn, #imm]`. -/
-theorem step_ldr64_off {prog : Program} {target_pc : BitVec 64}
+theorem big_step_ldr64_off {prog : Program} {target_pc : BitVec 64}
     {s : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
     {base k k' a imm : BitVec 64} {rt rn : BitVec 5} {v : BitVec 64}
     (hpc : s.pc = base + k) (hrun : s.status = .Running)
@@ -392,7 +392,7 @@ theorem step_ldp64_off0 {prog : Program} {target_pc : BitVec 64}
   simp [applyWriteback, BitVec.add_assoc]
 
 /-- `ret` (`ret x30`). -/
-theorem step_ret {prog : Program} {target_pc : BitVec 64}
+theorem big_step_ret {prog : Program} {target_pc : BitVec 64}
     {s : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
     {pc t : BitVec 64}
     (hpc : s.pc = pc) (hrun : s.status = .Running)

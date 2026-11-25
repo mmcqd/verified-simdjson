@@ -20,7 +20,7 @@ open SimdJson.Proofs.Stage2Prog
 
 set_option linter.literalFetch false
 
-/-! `Stage2ArrLit` cannot be imported next to `Stage2StrInline` (both declare `load_input64`),
+/-! `Stage2ArrLit` cannot be imported next to `Stage2StrInline` (both declare `load_input64_str`),
 so its sentinel lemma is repeated here. -/
 
 /-- A sentinel dispatched as an array element (`[` or `{`) fails at the open's first check

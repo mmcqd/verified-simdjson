@@ -150,16 +150,16 @@ theorem fast_exp_spec {target_pc : BitVec 64} {post : State → SepProp → Prop
     (hx14 : s.readReg64 .x14 = BitVec.ofNat 64 sig)
     (hx13 : s.readReg64 .x13 = BitVec.ofInt 64 ebase)
     (hfail : fastExp rd sig ebase x = .fail → ∀ s' : State, s'.pc = failpc →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hgen : fastExp rd sig ebase x = .generic → ∀ s' : State, s'.pc = genpc →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hnum : ∀ (e : Int) (q : Nat),
       fastExp rd sig ebase x = (if isTerminator (rd q) then .el sig e q else .fail) →
       x + 2 ≤ q → q ≤ x + 5 → -999 ≤ e - ebase → e - ebase ≤ 999 →
       ∀ s' : State, s'.pc = base + (k + 168#64) →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       s'.readReg64 .x14 = BitVec.ofNat 64 sig → s'.readReg64 .x13 = BitVec.ofInt 64 e →
       s'.readReg64 .x10 = (rd q).toBitVec.zeroExtend 64 →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post) :

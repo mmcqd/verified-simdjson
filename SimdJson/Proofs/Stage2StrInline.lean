@@ -155,7 +155,7 @@ theorem string_inline_spec {target_pc : BitVec 64} {post : State → SepProp →
       (inPad c).getD (p + 1 + j) 0#8 = ((contentOf c p q)[j]).toBitVec := by
     intro j hj
     rw [contentOf_getElem c p q j hj, inPad_getD c _ (by omega)]
-  have hok' := stateOk_string hcont hok hk hQ hpq hroom hcl hpw
+  have hok' := stateOk_stringI hcont hok hk hQ hpq hroom hcl hpw
   have hl4 : (SimdJson.Model.Stage2.le32 (q - p - 1)).length = 4 := rfl
   refine inline_vec_spec base c entry d s k p (q - p - 1) hwf hpc hrun hf0 hf1 hf2 hf3 hf4 hf5 hf6
     hf7 hf8 hx0 hx9 hx12 hsp hpl hlen' ?_

@@ -15,14 +15,14 @@ open SimdJson.Proofs.NeonSteps (lane8 splat8)
 /-! ## `umin.16b` -/
 
 /-- `umin.16b vd, vn, vm`. -/
-def umin16 (vn vm : BitVec 128) : BitVec 128 :=
+def umin16I (vn vm : BitVec 128) : BitVec 128 :=
   match evalSimdThreeSameExt true true 0#2 0b01101#5 0#128 vn vm with
   | .ok v => v
   | .error _ => 0#128
 
-theorem exec_umin16 (svc : State → State) (rm rn rd : BitVec 5) (s : State) :
+theorem exec_umin16I (svc : State → State) (rm rn rd : BitVec 5) (s : State) :
     execInstWithSvc svc (.simdThreeSame true true 0#2 rm 0b01101#5 rn rd) s =
-      (s.writeVReg128 rd (umin16 (s.readVReg128 rn) (s.readVReg128 rm))).advancePC := rfl
+      (s.writeVReg128 rd (umin16I (s.readVReg128 rn) (s.readVReg128 rm))).advancePC := rfl
 
 theorem step_umin16_at {prog : Program} {target_pc : BitVec 64}
     {s : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
@@ -30,11 +30,11 @@ theorem step_umin16_at {prog : Program} {target_pc : BitVec 64}
     (hpc : s.pc = base + k) (hrun : s.status = .Running)
     (hfetch : prog.fetch (base + k) = some (.simdThreeSame true true 0#2 rm 0b01101#5 rn rd))
     (hn : s.readVReg128 rn = a) (hm : s.readVReg128 rm = b) (hk : k + 4#64 = k')
-    (hnext : SepWP prog target_pc ((s.writeVReg128 rd (umin16 a b)).setPC (base + k')) P post oom) :
+    (hnext : SepWP prog target_pc ((s.writeVReg128 rd (umin16I a b)).setPC (base + k')) P post oom) :
     SepWP prog target_pc s P post oom := by
   subst hn hm hk
   exact SimdJson.Proofs.NeonSteps.step_neon_vreg hpc hrun hfetch
-    (fun svc => exec_umin16 svc rm rn rd s) (by rw [BitVec.add_assoc]) hnext
+    (fun svc => exec_umin16I svc rm rn rd s) (by rw [BitVec.add_assoc]) hnext
 
 theorem step_orr16_at {prog : Program} {target_pc : BitVec 64}
     {s : State} {P : SepProp} {post : State → SepProp → Prop} {oom : State → SepProp}
@@ -47,7 +47,7 @@ theorem step_orr16_at {prog : Program} {target_pc : BitVec 64}
   subst hn hm hk
   exact SimdJson.Proofs.NeonSteps.step_orr16 hpc hrun hfetch (by rw [BitVec.add_assoc]) hnext
 
-theorem intToSimdLane_min8 (x y : BitVec 128) :
+theorem intToSimdLane_min8I (x y : BitVec 128) :
     intToSimdLane 8 (min (simdLaneUInt 8 x) (simdLaneUInt 8 y)) =
       if (x &&& 255#128).ule (y &&& 255#128) then x &&& 255#128 else y &&& 255#128 := by
   have hm : (1#128 <<< 8) - 1#128 = 255#128 := by decide
@@ -71,13 +71,13 @@ theorem intToSimdLane_min8 (x y : BitVec 128) :
     · rw [hofi]; bv_decide
 
 theorem umin16_eq_zip (a b : BitVec 128) :
-    umin16 a b = zipSimdLanes true 8 a b (fun x y =>
+    umin16I a b = zipSimdLanes true 8 a b (fun x y =>
       intToSimdLane 8 (min (simdLaneUInt 8 x) (simdLaneUInt 8 y))) := rfl
 
 /-- Lane `i` of `umin.16b` is the smaller lane. -/
-theorem lane8_umin16 (a b : BitVec 128) (i : Fin 16) :
-    lane8 (umin16 a b) i = if lane8 a i ≤ lane8 b i then lane8 a i else lane8 b i := by
-  rw [umin16_eq_zip, SimdJson.Proofs.NeonSteps.lane8_zipSimdLanes, intToSimdLane_min8]
+theorem lane8_umin16I (a b : BitVec 128) (i : Fin 16) :
+    lane8 (umin16I a b) i = if lane8 a i ≤ lane8 b i then lane8 a i else lane8 b i := by
+  rw [umin16_eq_zip, SimdJson.Proofs.NeonSteps.lane8_zipSimdLanes, intToSimdLane_min8I]
   generalize lane8 a i = x
   generalize lane8 b i = y
   by_cases h : x ≤ y
@@ -91,8 +91,8 @@ theorem lane8_umin16 (a b : BitVec 128) (i : Fin 16) :
     rw [this]; simp only [Bool.false_eq_true, if_false]; bv_decide
 
 theorem lane8_umin16_lt (a b : BitVec 128) (i : Fin 16) :
-    (lane8 (umin16 a b) i).toNat < 0x20 ↔ (lane8 a i).toNat < 0x20 ∨ (lane8 b i).toNat < 0x20 := by
-  rw [lane8_umin16]
+    (lane8 (umin16I a b) i).toNat < 0x20 ↔ (lane8 a i).toNat < 0x20 ∨ (lane8 b i).toNat < 0x20 := by
+  rw [lane8_umin16I]
   split
   · rename_i h; have := BitVec.le_def.mp h; omega
   · rename_i h; have := BitVec.not_le.mp h; have := BitVec.lt_def.mp this; omega

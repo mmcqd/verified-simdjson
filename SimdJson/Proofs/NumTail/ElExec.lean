@@ -23,7 +23,7 @@ local macro "nsimp" : tactic => `(tactic| simp only [BitVec.add_assoc, BitVec.re
 
 /-- What a stretch of code that writes only the general registers `ws` and the vector registers
     `vs` leaves unchanged. -/
-def KeepsV (ws : List Reg) (vs : List (BitVec 5)) (s s' : State) : Prop :=
+def KeepsVT (ws : List Reg) (vs : List (BitVec 5)) (s s' : State) : Prop :=
   s'.status = .Running ∧ s'.sp = s.sp ∧
   (∀ r : Reg, r ∉ ws → s'.readReg64 r = s.readReg64 r) ∧
   (∀ i : BitVec 5, i ∉ vs → s'.readVReg128 i = s.readVReg128 i)
@@ -96,13 +96,13 @@ theorem el_inline_spec {target_pc : BitVec 64} {post : State → SepProp → Pro
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = zero → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = zero → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = slow →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + (k + 120#64) → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + (k + 120#64) → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)

@@ -37,7 +37,7 @@ theorem pow5_finish {target_pc : BitVec 64} {post : State → SepProp → Prop}
   have hrun : s.status = .Running := hk.1
   show SepWP (stage2WordsProgram base) _ _ _ _
   wp_step
-  refine step_ret (by simp) (by simp [hrun]) hf1 rfl ?_
+  refine big_step_ret (by simp) (by simp [hrun]) hf1 rfl ?_
   refine hnext _ _ ?_ ?_ hv
   · rw [State.pc_setPC]; regs_simp [hx26]
   · refine Keeps.restore (r := .x30) ?_ (by regs_simp [hx26])

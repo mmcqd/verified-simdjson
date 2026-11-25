@@ -623,7 +623,7 @@ theorem value_lit (inp : Input) (σ : S) (p ctx : Nat) (cont : Ctl) (tag : UInt8
 /-- **`Inv` after a scalar's one tape word**: from `Inv` at the scalar's value, the machine state
     `s'` (which wrote the word to tape cell `σ.tape.size` and advanced `x4`, touching only scratch
     registers otherwise) is at `.arrCont` with the word pushed. -/
-theorem inv_push {base : BitVec 64} {c : Call} {entry : State} {σ : S} {d : Data} {p0 : Nat}
+theorem inv_push1 {base : BitVec 64} {c : Call} {entry : State} {σ : S} {d : Data} {p0 : Nat}
     {s s' : State} (w : UInt64)
     (hinv : Inv base c entry (.arrValue p0) σ d s)
     (hpc' : s'.pc = base + Stage2Labels.array_continue) (hrun' : s'.status = .Running)
@@ -731,7 +731,7 @@ theorem lit_after_store (base : BitVec 64) (c : Call) (entry : State) (σ : S) (
         then .next .arrCont { σ with tape := σ.tape.push (Tape.word tag 0) } else .fail :=
     value_lit _ _ _ _ _ _ _ hlitof
   rw [hstep] at hres hcont
-  have hinv' := inv_push (s' := s.setPC (base + Stage2Labels.array_continue)) (Tape.word tag 0)
+  have hinv' := inv_push1 (s' := s.setPC (base + Stage2Labels.array_continue)) (Tape.word tag 0)
     hinv (by simp) (by simp [hrun]) (by simp [hsp]) (fun r hr => by simp [hregs r hr])
     (fun i => by simp [hv]) (by simp [hx4])
   exact lit_tail_spec base c entry _ _ s r k o1 o2 p0 lit hwf hpc hf0 hf1 hf2 hf3 hf4 hf5 hf6 hf7

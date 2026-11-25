@@ -58,7 +58,7 @@ theorem big_zero_loop {target_pc : BitVec 64} {post : State → SepProp → Prop
     by_cases hn : n = 0
     · subst hn
       rw [if_neg (by decide)]
-      refine step_ret (by simp) (by simp [hrun]) hf3 rfl ?_
+      refine big_step_ret (by simp) (by simp [hrun]) hf3 rfl ?_
       have hj : j = 21 := by omega
       subst hj
       refine hnext _ ?_ ?_
@@ -152,7 +152,7 @@ theorem big_copy_loop {target_pc : BitVec 64} {post : State → SepProp → Prop
     by_cases hn : n = 0
     · subst hn
       rw [if_neg (by decide)]
-      refine step_ret (by simp) (by simp [hrun]) hf4 rfl ?_
+      refine big_step_ret (by simp) (by simp [hrun]) hf4 rfl ?_
       have hj : j = 21 := by omega
       subst hj
       refine hnext _ ?_ ?_

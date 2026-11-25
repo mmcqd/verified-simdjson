@@ -76,7 +76,7 @@ theorem big_sub_loop {target_pc : BitVec 64} {post : State → SepProp → Prop}
   | succ n ih =>
     intro i s h c hin _ hpc hk hx10 hx11 hx12 hc hhi hrel
     have hrun : s.status = .Running := hk.1
-    refine step_ldr64_off (k := 0x2794#64) (a := a + BitVec.ofNat 64 (8 * i)) (v := f i) hpc hrun
+    refine big_step_ldr64_off (k := 0x2794#64) (a := a + BitVec.ofNat 64 (8 * i)) (v := f i) hpc hrun
       hf4 hx11 (bigBuf_load_eq (i := i) (by omega) (by rw [BitVec.add_zero]) (hhi i (Nat.le_refl _))) rfl ?_
     refine step_ldr64_post (k := 0x2798#64) (a := b + BitVec.ofNat 64 (8 * i)) (v := g i) (by simp)
       (by simp [hrun]) hf5 (by regs_simp [hx12]) (bigBuf_load2 (i := i) (by omega) rfl) rfl ?_
@@ -97,7 +97,7 @@ theorem big_sub_loop {target_pc : BitVec 64} {post : State → SepProp → Prop}
     by_cases hn : n = 0
     · subst hn
       rw [if_neg (show ¬(¬(BitVec.ofNat 64 (0 + 1) - 1#64 == 0#64) = true) by decide)]
-      refine step_ret (by simp) (by simp [hrun]) hf10 rfl ?_
+      refine big_step_ret (by simp) (by simp [hrun]) hf10 rfl ?_
       have hi : i = 43 := by omega
       subst hi
       refine hnext _ _ _ ?_ ?_ key

@@ -107,7 +107,7 @@ theorem lane8_or_readLE2 (bs ms : List (BitVec 8)) (o t : Nat) (i : Fin 16) :
     `v0, v1` the 32 bytes from `o` and `v2, v3` the mask from `32 - len`): it has a lane below
     `0x20` iff the old one had, or one of the first `len` bytes is below `0x20`. -/
 theorem v25_after (v25 : BitVec 128) (src : List (BitVec 8)) (o len : Nat) (hlen : len ≤ 32) :
-    (∃ i : Fin 16, (lane8 (umin16 v25 (umin16
+    (∃ i : Fin 16, (lane8 (umin16I v25 (umin16I
       ((ByteSlice.readLE src (o + 8) 8 ++ ByteSlice.readLE src o 8) |||
         (ByteSlice.readLE maskBytes (32 - len + 8) 8 ++ ByteSlice.readLE maskBytes (32 - len) 8))
       ((ByteSlice.readLE src (o + 16 + 8) 8 ++ ByteSlice.readLE src (o + 16) 8) |||

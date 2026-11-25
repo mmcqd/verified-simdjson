@@ -38,7 +38,7 @@ theorem shl_phase2 {target_pc : BitVec 64} {post : State → SepProp → Prop}
       ∀ g1 : Nat → BitVec 64, bigVal g1 = bigVal g * 2 ^ bs % 2 ^ 2816 →
       SepWP (stage2WordsProgram base) target_pc s1 (u64Buf a 44 g1 ∗ R) post := by
     intro s1 hpc1 hk1 g1 hv
-    refine step_ret hpc1 hk1.1 hf7 rfl ?_
+    refine big_step_ret hpc1 hk1.1 hf7 rfl ?_
     refine hnext _ _ ?_ ?_ hv
     · rw [State.pc_setPC]; exact hk1.2.2.1 (.gpr 30#5) (by simp)
     · keeps_tac hk1
@@ -62,7 +62,7 @@ theorem shl_phase2 {target_pc : BitVec 64} {post : State → SepProp → Prop}
     · intro s2 hpc2 hk2 h11
       have hrun2 : s2.status = .Running := hk2.1
       have h19 : s2.readReg64 .x19 = a := (hk2.2.2.1 .x19 (by simp)).trans hx19
-      refine step_ldr64_off (k := 0x2714#64) (a := a) (v := g 0) hpc2 hrun2 hf4 h19
+      refine big_step_ldr64_off (k := 0x2714#64) (a := a) (v := g 0) hpc2 hrun2 hf4 h19
         (bigBuf_load_eq (i := 0) (by omega) (by simp) (by simp [shlAbove])) rfl ?_
       show SepWP (stage2WordsProgram base) _ _ _ _
       simp only [BitVec.reduceAdd]

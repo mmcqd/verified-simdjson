@@ -42,13 +42,13 @@ theorem el_inline_arr21 {target_pc : BitVec 64} {post : State → SepProp → Pr
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x7a0#64 → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x7a0#64 → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = base + 0x7ac#64 →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + 0x60c#64 → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + 0x60c#64 → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)
@@ -87,13 +87,13 @@ theorem el_inline_arr22 {target_pc : BitVec 64} {post : State → SepProp → Pr
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x838#64 → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x838#64 → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = base + 0x844#64 →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + 0x830#64 → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + 0x830#64 → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)
@@ -132,13 +132,13 @@ theorem el_inline_arr23 {target_pc : BitVec 64} {post : State → SepProp → Pr
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x8cc#64 → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x8cc#64 → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = base + 0x8d8#64 →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + 0x8c8#64 → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + 0x8c8#64 → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)
@@ -176,16 +176,16 @@ theorem fast_exp_arr {target_pc : BitVec 64} {post : State → SepProp → Prop}
     (hx14 : s.readReg64 .x14 = BitVec.ofNat 64 sig)
     (hx13 : s.readReg64 .x13 = BitVec.ofInt 64 ebase)
     (hfail : fastExp rd sig ebase x = .fail → ∀ s' : State, s'.pc = base + 0x19d4#64 →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hgen : fastExp rd sig ebase x = .generic → ∀ s' : State, s'.pc = base + 0x8e4#64 →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hnum : ∀ (e : Int) (q : Nat),
       fastExp rd sig ebase x = (if isTerminator (rd q) then .el sig e q else .fail) →
       x + 2 ≤ q → q ≤ x + 5 → -999 ≤ e - ebase → e - ebase ≤ 999 →
       ∀ s' : State, s'.pc = base + 0x784#64 →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       s'.readReg64 .x14 = BitVec.ofNat 64 sig → s'.readReg64 .x13 = BitVec.ofInt 64 e →
       s'.readReg64 .x10 = (rd q).toBitVec.zeroExtend 64 →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post) :
@@ -228,13 +228,13 @@ theorem el_inline_obj21 {target_pc : BitVec 64} {post : State → SepProp → Pr
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x13a0#64 → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x13a0#64 → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = base + 0x13ac#64 →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + 0x1188#64 → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + 0x1188#64 → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)
@@ -273,13 +273,13 @@ theorem el_inline_obj22 {target_pc : BitVec 64} {post : State → SepProp → Pr
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x1438#64 → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x1438#64 → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = base + 0x1444#64 →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + 0x1430#64 → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + 0x1430#64 → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)
@@ -318,13 +318,13 @@ theorem el_inline_obj23 {target_pc : BitVec 64} {post : State → SepProp → Pr
     (hx27 : s.readReg64 .x27 = c.tables + 1952#64)
     (hx26 : s.readReg64 .x26 = 0x6400000000000000#64)
     (hx4 : s.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * m)) (hm : m + 1 < c.tapeCap)
-    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x14cc#64 → KeepsV [] [] s s' →
+    (hzero : sig = 0 → ∀ s' : State, s'.pc = base + 0x14cc#64 → KeepsVT [] [] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hslow : 0 < sig → elInline sig e = none → ∀ s' : State, s'.pc = base + 0x14d8#64 →
-      KeepsV [.x10, .x12, .x15] [0#5] s s' →
+      KeepsVT [.x10, .x12, .x15] [0#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hdone : 0 < sig → ∀ bits : Nat, elInline sig e = some bits → ∀ s' : State,
-      s'.pc = base + 0x14c8#64 → KeepsV [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
+      s'.pc = base + 0x14c8#64 → KeepsVT [.x4, .x10, .x12, .x14, .x15] [0#5] s s' →
       s'.readReg64 .x4 = c.tape + BitVec.ofNat 64 (8 * (m + 2)) →
       SepWP (machineCode base) target_pc s'
         (LiveMemory base c entry { d with tape := (u64Set (u64Set d.tape m 0x6400000000000000#64)
@@ -362,16 +362,16 @@ theorem fast_exp_obj {target_pc : BitVec 64} {post : State → SepProp → Prop}
     (hx14 : s.readReg64 .x14 = BitVec.ofNat 64 sig)
     (hx13 : s.readReg64 .x13 = BitVec.ofInt 64 ebase)
     (hfail : fastExp rd sig ebase x = .fail → ∀ s' : State, s'.pc = base + 0x19d4#64 →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hgen : fastExp rd sig ebase x = .generic → ∀ s' : State, s'.pc = base + 0x14e4#64 →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post)
     (hnum : ∀ (e : Int) (q : Nat),
       fastExp rd sig ebase x = (if isTerminator (rd q) then .el sig e q else .fail) →
       x + 2 ≤ q → q ≤ x + 5 → -999 ≤ e - ebase → e - ebase ≤ 999 →
       ∀ s' : State, s'.pc = base + 0x1384#64 →
-      KeepsV [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
+      KeepsVT [.x10, .x12, .x13, .x14, .x15] [0#5, 1#5] s s' →
       s'.readReg64 .x14 = BitVec.ofNat 64 sig → s'.readReg64 .x13 = BitVec.ofInt 64 e →
       s'.readReg64 .x10 = (rd q).toBitVec.zeroExtend 64 →
       SepWP (machineCode base) target_pc s' (LiveMemory base c entry d) post) :

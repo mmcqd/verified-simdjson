@@ -161,7 +161,7 @@ theorem big_cmp_loop {target_pc : BitVec 64} {post : State → SepProp → Prop}
       · subst hi0
         rw [if_neg (by rw [one_sle_ofNat (by decide)]; omega)]
         wp_step
-        refine step_ret (by simp) (by simp [hrun]) hf7 rfl ?_
+        refine big_step_ret (by simp) (by simp [hrun]) hf7 rfl ?_
         refine hnext _ ?_ ?_ ?_
         · rw [State.pc_setPC]; regs_simp []; exact hk.2.2.1 (.gpr 30#5) (by simp)
         · keeps_tac hk
@@ -185,7 +185,7 @@ theorem big_cmp_loop {target_pc : BitVec 64} {post : State → SepProp → Prop}
     · rw [if_pos (by simpa using hne)]
       wp_step
       wp_step
-      refine step_ret (by simp) (by simp [hrun]) hf10 rfl ?_
+      refine big_step_ret (by simp) (by simp [hrun]) hf10 rfl ?_
       refine hnext _ ?_ ?_ ?_
       · rw [State.pc_setPC]; regs_simp []; exact hk.2.2.1 (.gpr 30#5) (by simp)
       · keeps_tac hk
@@ -268,7 +268,7 @@ theorem big_bitlen_loop {target_pc : BitVec 64} {post : State → SepProp → Pr
       · subst hi0
         rw [if_neg (by rw [one_sle_ofNat (by decide)]; omega)]
         wp_step
-        refine step_ret (by simp) (by simp [hrun]) hf5 rfl ?_
+        refine big_step_ret (by simp) (by simp [hrun]) hf5 rfl ?_
         refine hnext _ ?_ ?_ ?_
         · rw [State.pc_setPC]; regs_simp []; exact hk.2.2.1 (.gpr 30#5) (by simp)
         · keeps_tac hk
@@ -293,7 +293,7 @@ theorem big_bitlen_loop {target_pc : BitVec 64} {post : State → SepProp → Pr
       wp_step
       wp_step
       wp_step
-      refine step_ret (by simp) (by simp [hrun]) hf10 rfl ?_
+      refine big_step_ret (by simp) (by simp [hrun]) hf10 rfl ?_
       refine hnext _ ?_ ?_ ?_
       · rw [State.pc_setPC]; regs_simp []; exact hk.2.2.1 (.gpr 30#5) (by simp)
       · keeps_tac hk
