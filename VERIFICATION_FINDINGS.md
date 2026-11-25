@@ -139,7 +139,7 @@ Places where a proof had to look hard and the kernel turned out right; recorded 
   `\uXXXX` are read before any bounds check. Safe because Stage 1 never indexes an escaped
   quote, so the byte before a closing quote is never an unpaired backslash, and any other byte
   read at or past the end is not a valid escape or hex digit. Stated as
-  `SlowStringCorrectStatement` (tested on 71,000 cases; proof pending).
+  `SlowStringCorrectStatement` (tested on 71,000 cases; proved as `slow_string_correct`).
 
 - **S-2. The escape loop's bitmap lookups rely on the cursor staying inside the string**
   (2026-11-25, found by the machine-code proof of `.Lstring_slow`, which could not step past
@@ -149,7 +149,8 @@ Places where a proof had to look hard and the kernel turned out right; recorded 
   before the quote or a `\uXXXX` straddling it — a string ending in the input's last block could
   read a word beyond the bitmap. On Stage 1's output the cursor never passes the quote before a
   lookup (same reason as S-1). Not a kernel change: stated as `SlowStringBoundedStatement`
-  (`SimdJson/Model/Stage2StringBound.lean`; tested on 85,000 cases, tight; proof pending) and
+  (`SimdJson/Model/Stage2StringBound.lean`; tested on 85,000 cases, tight; proved as
+  `slow_string_bounded`) and
   added as a hypothesis of the routine's proof. The contract of `.Lstring_slow` had been
   written without it.
 
