@@ -4,8 +4,9 @@ import SimdJson.Exe.ParsePhase.Writes
 # Parse phase: the Stage 2 call
 
 From `0xd0` (Stage 1 returned `k ≥ 0` indices): call `_simdjson_stage2` through
-`PipelineInExeStatement`; a negative result goes to `.Lexe_not_json`, otherwise the result is
-written (`pp_writes`).
+`PipelineInExeStatement`; a negative result goes to `.Lexe_not_json`, otherwise
+`StringsEndStatement` gives the end `e` of the strings in use and the result is written
+(`pp_writes`).
 -/
 
 namespace SimdJson.Exe.ParsePhase
@@ -63,6 +64,7 @@ theorem pp_s1call_wf (inputs : ProcessInputs) (n : Nat) (w : BitVec 64) (hn : n 
 
 /-- **The Stage 2 call and what follows it.** -/
 theorem pp_stage2_seg (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
+    (hSE : StringsEndStatement)
     (inputs : ProcessInputs) (t : State) (n : Nat) (w : BitVec 64)
     (outData : Nat → BitVec 32) (bitmapData tapeData : Nat → BitVec 64)
     (strData stackData : List (BitVec 8)) (A B : BitVec 64) (G : SepProp)
@@ -141,6 +143,8 @@ theorem pp_stage2_seg (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
     have sx21 : sf.readReg64 .x21 = w := by rw [hregs.gprs _ (by simp)]; simp [hx21]
     have sx26 : sf.readReg64 .x26 = w + BitVec.ofNat 64 (oStr n) := by
       rw [hregs.gprs _ (by simp)]; simp [hx26]
+    have sx23 : sf.readReg64 .x23 = w + 64#64 := by
+      rw [hregs.gprs _ (by simp)]; simp [hx23]
     have str0 : sf.trace = [] := by rw [hpf.2.1]; simp [htr]
     clear hpc' hregs hpf
     unfold Stage2Correct at hcorr
@@ -157,19 +161,26 @@ theorem pp_stage2_seg (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
         pp_eq_ofNat_of_toInt _ nw (by omega) hret
       have hslt2 : (BitVec.ofNat 64 nw).slt 0#64 = false :=
         pp_slt_zero _ (by rw [pp_ofNat_toNat (by omega)]; omega)
+      have hsize : (Stage2.tapeImage tape' str' nw).words.size < 2 ^ 56 := by
+        rw [pp_tapeImage_words_size]; omega
+      obtain ⟨e, hse, hele, hhold'⟩ := hSE _ v hsize hhold
+      have hnw1 : 1 ≤ nw := by
+        have := pp_holds_size hhold; rw [pp_tapeImage_words_size] at this; omega
+      have he : e ≤ str'.length := by
+        simpa [Stage2.tapeImage, ByteArray.size] using hele
       sym_block 2
       refine SepWP.weaken_pre (sepConj_mono_left hent0) ?_
       unfold Stage2.WritableMemory
       simp only [Pipeline.stage2Call, pp_extra]
       rw [pp_reorder1]
       have hstr' : str'.length = 3 * n + 64 := by rw [hslen, hs']
-      refine pp_writes inputs _ n nw w tape' str' A B _ v ?_ ?_ ?_ ?_ ?_ ?_ hn hnw hstr' hw
-        ?_ hsz hres hhold
+      refine pp_writes inputs _ n nw e w tape' str' A B _ v ?_ ?_ ?_ ?_ ?_ ?_ hn hnw hnw1 hstr' hw
+        ?_ hsz hres hse he hhold'
       · simp
       · simp [hrun']
       · simp [sx0]
-      · simp [sx20]
       · simp [sx21]
+      · simp [sx23]
       · simp [sx26]
       · simp [str0]
     · rename_i hres

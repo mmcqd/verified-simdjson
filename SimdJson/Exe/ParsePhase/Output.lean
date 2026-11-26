@@ -122,6 +122,31 @@ theorem pp_decodeOutput (n : Nat) (f : Nat → BitVec 64) (str : List (BitVec 8)
   rw [hW]
   rfl
 
+/-- Cutting the string buffer of the tape image is taking a prefix of the bytes. -/
+theorem pp_tapeImage_take (n : Nat) (f : Nat → BitVec 64) (str : List (BitVec 8)) (e : Nat) :
+    Stage2.tapeImage f (str.take e) n =
+      { Stage2.tapeImage f str n with strbuf := (Stage2.tapeImage f str n).strbuf.extract 0 e } := by
+  simp only [Stage2.tapeImage]
+  congr 1
+  apply ByteArray.ext
+  rw [ByteArray.data_extract]
+  simp only [List.extract_toArray, List.extract_eq_drop_take, List.drop_zero, Nat.sub_zero,
+    List.map_take]
+
+/-- **What the output decodes to**, now that the program writes the string buffer only up to
+    `e`: the header `[n] [e]`, the first `n` tape words and the first `e` string bytes decode as
+    the tape image with its string buffer cut at `e`. -/
+theorem pp_decodeOutput_used (n : Nat) (f : Nat → BitVec 64) (str : List (BitVec 8)) (e : Nat)
+    (he : e ≤ str.length) (h : 16 + 8 * n + e < 2 ^ 64) :
+    decodeOutput (toByteArray (unpack64 (BitVec.ofNat 64 n) ++ unpack64 (BitVec.ofNat 64 e) ++
+        Stage2.u64Bytes n f ++ str.take e)) =
+      decodeTape { Stage2.tapeImage f str n with
+        strbuf := (Stage2.tapeImage f str n).strbuf.extract 0 e } := by
+  have hl : (str.take e).length = e := by rw [List.length_take]; omega
+  have := pp_decodeOutput n f (str.take e) (by rw [hl]; omega)
+  rw [outBytes, hl, pp_tapeImage_take] at this
+  exact this
+
 /-! ## `Correct` for the two outcomes -/
 
 theorem pp_correct_reject (stdin : List (BitVec 8)) (hsz : stdin.length < inputLimit)

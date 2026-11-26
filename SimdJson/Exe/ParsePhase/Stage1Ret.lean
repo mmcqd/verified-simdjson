@@ -42,6 +42,7 @@ theorem pp_reorder3 (CM Pd Tb Tp Sb X1 K2 HA HB G0 : SepProp) :
 
 /-- **After Stage 1.** -/
 theorem pp_after_stage1 (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
+    (hSE : StringsEndStatement)
     (inputs : ProcessInputs) (sf : State) (n : Nat) (w : BitVec 64)
     (od : Nat → BitVec 32) (bd : Nat → BitVec 64) (fr : Stage1.Frame)
     (stkA : List (BitVec 8)) (hstkA : stkA.length = 3792) (G0 : SepProp)
@@ -92,7 +93,7 @@ theorem pp_after_stage1 (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
           (pp_s1call inputs n w).buf + BitVec.ofNat 64 (pp_s1call inputs n w).input.size := by
         simp only [pp_s1call, hs]
       rw [hpad]
-      refine pp_stage2_seg h2 hTS inputs sf n w od bd (fun _ => 0#64) _ _ 0#64 0#64 _ hn hlen
+      refine pp_stage2_seg h2 hTS hSE inputs sf n w od bd (fun _ => 0#64) _ _ 0#64 0#64 _ hn hlen
         hpc hrun sx0 hx19 hx20 hx21 hx23 hx25 hx26 hal htr hw hv ?_ hidx hbm (by simp) ?_
       · simpa using he
       · simp [Stage2.stackBytes, hstkA, hbs]

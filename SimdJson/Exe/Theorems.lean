@@ -8,6 +8,7 @@ import SimdJson.Exe.FileContents
 import SimdJson.Exe.Load
 import SimdJson.Exe.Kernels
 import SimdJson.Exe.TapeSize
+import SimdJson.Exe.StringsEnd.Proof
 import SimdJson.Exe.ReadPhase
 import SimdJson.Exe.ParsePhase
 import SimdJson.Exe.Assemble
@@ -44,7 +45,8 @@ theorem print_is_json : PrintStatement := print_parses decimal_rounding nearest_
     reference parser), or stops for lack of memory. -/
 theorem exe_correct : ExeCorrectStatement :=
   exe_correct_of file_contents load
-    (run_of_phases read_phase (parse_phase stage1_in_exe pipeline_in_exe tape_size))
+    (run_of_phases read_phase
+      (parse_phase stage1_in_exe pipeline_in_exe tape_size strings_end))
 
 /-- **Given enough memory, the executable parses JSON.** For every valid start of `exe/simdjson`,
     with any bytes on standard input and at least `memoryNeeded n` bytes of memory for an input

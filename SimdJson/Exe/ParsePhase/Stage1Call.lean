@@ -78,7 +78,8 @@ theorem pp_reorder4 (CW0 CW8 J1 H48 H56 Tp Bm Ix Sb J2 Lut TT Ka Kb In Pd Rz res
 set_option maxRecDepth 20000 in
 /-- **The Stage 1 call and what follows it.** -/
 theorem pp_stage1_seg (h1 : Stage1InExeStatement) (h2 : PipelineInExeStatement)
-    (hTS : TapeSizeStatement) (inputs : ProcessInputs) (t : State) (n : Nat) (w : BitVec 64)
+    (hTS : TapeSizeStatement) (hSE : StringsEndStatement) (inputs : ProcessInputs) (t : State)
+    (n : Nat) (w : BitVec 64)
     (stk : List (BitVec 8)) (rest : SepProp)
     (hn : n < 2 ^ 31) (hlen : inputs.stdin.length = n) (hstk : stk.length = 4096)
     (hpc : t.pc = 0x400098#64) (hrun : t.status = .Running)
@@ -149,7 +150,7 @@ theorem pp_stage1_seg (h1 : Stage1InExeStatement) (h2 : PipelineInExeStatement)
     refine SepWP.weaken_pre (sepConj_mono_left hent) ?_
     rw [← hregs.sp, ← hsf]
     have hpc'' : sf.pc = 0x4000d0#64 := by rw [hpc']; simp
-    exact pp_after_stage1 h2 hTS inputs sf n w od' bd' fr' (stk.take 3792)
+    exact pp_after_stage1 h2 hTS hSE inputs sf n w od' bd' fr' (stk.take 3792)
       (by simp; omega) _ hn hlen hpc'' hrun' hret hidx hbm
       (by rw [c19]; simp [hx19]) (by rw [c20]; simp [hx20]) (by rw [c21]; simp [hx21]) (by rw [c23]; simp)
       (by rw [c25]; simp) (by rw [c26]; simp) (by rw [hsf]; exact hal) str0 hw
