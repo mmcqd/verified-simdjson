@@ -31,11 +31,11 @@ def main():
         if line.startswith("#"):
             print(line)
             continue
-        f, size, prog, med, best, code = line.split()
+        f, size, prog, med, best, code, user, sys_, flt = line.split()
         if f not in rows:
             rows[f] = {}
             order.append(f)
-        rows[f][prog] = (int(size), float(med), float(best), int(code))
+        rows[f][prog] = (int(size), float(med), float(best), int(code), float(user), float(sys_), float(flt))
     progs = ["verified", "simdjson_dom", "yyjson", "yyjson_insitu", "sonic", "readonly", "verified_to_file"]
     print("\nmedian wall time per run, ms (GB/s of input)")
     print("%-26s %9s " % ("file", "MB") + " ".join("%18s" % p for p in progs) + "   verified vs best other")
@@ -44,13 +44,18 @@ def main():
         size = r["verified"][0]
         cells = []
         for p in progs:
-            _, med, _, code = r[p]
+            _, med, _, code = r[p][:4]
             cells.append("%8.2f (%5.2f)%s" % (med / 1e3, size / med / 1e3, " " if code == 0 else "!"))
         others = {p: r[p][1] for p in progs if p not in ("verified", "readonly", "verified_to_file")}
         bp = min(others, key=others.get)
         print("%-26s %9.2f " % (f, size / 1e6) + " ".join("%18s" % c for c in cells) +
               "   %.2fx (%s); writing a file %.2fx" %
               (others[bp] / r["verified"][1], bp, others[bp] / r["verified_to_file"][1]))
+    print("\nwhere the time goes, mean per run: user ms / system ms / page faults")
+    print("%-26s " % "file" + " ".join("%26s" % p for p in progs))
+    for f in order:
+        r = rows[f]
+        print("%-26s " % f + " ".join("%26s" % ("%.2f / %.2f / %d" % (r[p][4] / 1e3, r[p][5] / 1e3, r[p][6])) for p in progs))
 
 
 if __name__ == "__main__":

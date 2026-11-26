@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -28,6 +29,7 @@ static int cmp(const void *a, const void *b) {
   double x = *(const double *)a, y = *(const double *)b;
   return x < y ? -1 : x > y;
 }
+static double g_user, g_sys, g_flt;
 static double run(const char *spec, const char *file, int *status) {
   char prog[512];
   const char *at = strchr(spec, '@');
@@ -45,8 +47,12 @@ static double run(const char *spec, const char *file, int *status) {
     _exit(98);
   }
   int st = 0;
-  waitpid(pid, &st, 0);
+  struct rusage ru;
+  wait4(pid, &st, 0, &ru);
   double t1 = now_us();
+  g_user = ru.ru_utime.tv_sec * 1e6 + ru.ru_utime.tv_usec;
+  g_sys = ru.ru_stime.tv_sec * 1e6 + ru.ru_stime.tv_usec;
+  g_flt = ru.ru_minflt;
   *status = WIFEXITED(st) ? WEXITSTATUS(st) : 200 + WTERMSIG(st);
   return t1 - t0;
 }
@@ -62,24 +68,30 @@ int main(int argc, char **argv) {
     int reps = st.st_size >= (8 << 20) ? reps_large : reps_small;
     double *t = malloc(sizeof(double) * reps * nprogs);
     int *code = calloc(nprogs, sizeof(int));
+    double *acc = calloc(3 * nprogs, sizeof(double));
     for (int r = -1; r < reps; r++)                       // round -1 warms up
       for (int p = 0; p < nprogs; p++) {
         const char *path = strchr(argv[sep + 1 + p], '=') + 1;
         int status;
         double us = run(path, file, &status);
-        if (r >= 0) { t[p * reps + r] = us; code[p] = status; }
+        if (r >= 0) {
+          t[p * reps + r] = us; code[p] = status;
+          acc[3 * p] += g_user; acc[3 * p + 1] += g_sys; acc[3 * p + 2] += g_flt;
+        }
       }
     const char *base = strrchr(file, '/');
     for (int p = 0; p < nprogs; p++) {
       qsort(t + p * reps, reps, sizeof(double), cmp);
       char name[64];
       snprintf(name, sizeof name, "%.*s", (int)(strchr(argv[sep + 1 + p], '=') - argv[sep + 1 + p]), argv[sep + 1 + p]);
-      printf("%s %lld %s %.1f %.1f %d\n", base ? base + 1 : file, (long long)st.st_size, name,
-             t[p * reps + reps / 2], t[p * reps], code[p]);
+      printf("%s %lld %s %.1f %.1f %d %.1f %.1f %.0f\n", base ? base + 1 : file, (long long)st.st_size, name,
+             t[p * reps + reps / 2], t[p * reps], code[p], acc[3 * p] / reps, acc[3 * p + 1] / reps,
+             acc[3 * p + 2] / reps);
     }
     fflush(stdout);
     free(t);
     free(code);
+    free(acc);
   }
   return 0;
 }
