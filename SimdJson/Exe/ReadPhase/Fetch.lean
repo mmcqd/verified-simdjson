@@ -4,7 +4,8 @@ import SimdJson.Exe.Interface
 /-!
 # Read phase: fetching the driver's instructions
 
-`exeProgram` is built from `exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words`. The
+`exeProgram` is built from `exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words ++
+exeTailWords`. The
 driver is the first 104 words (416 bytes); a fetch at an offset inside it only looks at those
 bytes, so the fetch lemmas go through a `WordTree` of the driver words alone and never unfold
 the kernels' words.
@@ -38,8 +39,8 @@ private theorem cons4_of_length {α : Type} (l : List α) (h : 4 ≤ l.length) :
 theorem exeProgram_code :
     exeProgram.code = exeDriverWords.flatMap Program.wordToBytesLE ++
       (stage1Words.flatMap Program.wordToBytesLE ++ exeGapWords.flatMap Program.wordToBytesLE ++
-        stage2Words.flatMap Program.wordToBytesLE) := by
-  show (exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words).flatMap
+        stage2Words.flatMap Program.wordToBytesLE ++ exeTailWords.flatMap Program.wordToBytesLE) := by
+  show (exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words ++ exeTailWords).flatMap
     Program.wordToBytesLE = _
   simp only [List.flatMap_append, List.append_assoc]
 

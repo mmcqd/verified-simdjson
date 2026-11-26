@@ -6,12 +6,13 @@ namespace SimdJson.Exe.FileContents
 open SimdJson.Generated
 
 
-theorem fc_exeCodeWords_length : exeCodeWords.length = 3876 := by
+theorem fc_exeCodeWords_length : exeCodeWords.length = 3902 := by
   have h1 : exeDriverWords.length = 104 := by decide +kernel
   have h2 : stage1Words.length = 1230 := by decide +kernel
   have h3 : exeGapWords.length = 2 := by decide +kernel
   have h4 : stage2Words.length = 2540 := by decide +kernel
-  simp only [exeCodeWords, List.length_append, h1, h2, h3, h4]
+  have h5 : exeTailWords.length = 26 := by decide +kernel
+  simp only [exeCodeWords, List.length_append, h1, h2, h3, h4, h5]
 
 theorem fc_code_0 : fc_prefixb ((elf.drop 0x1000).drop (2048 * 0))
     (((exeCodeWords.flatMap Arm64.Program.wordToBytesLE).drop (2048 * 0)).take 2048) = true := by

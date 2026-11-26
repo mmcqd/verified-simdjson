@@ -17,7 +17,7 @@ namespace SimdJson.Exe.Load
 open Arm64 Arm64.Process ProofLib ProofLib.StdStartup SimdJson.Generated SimdJson.Format
 open SimdJson.Proofs.FlattenAsm (stage1LutMem u32Bytes)
 
-theorem codeWords_length : exeCodeWords.length = 3876 := by decide +kernel
+theorem codeWords_length : exeCodeWords.length = 3902 := by decide +kernel
 
 /-- Bytes `off …` of segment `k` are in memory after loading (with the segment's permission). -/
 theorem ld_holds {img : ElfImage} {inputs : ProcessInputs} {s0 : State}
@@ -65,11 +65,11 @@ theorem load : LoadStatement := by
   have hwrap1 : r.start.toNat + r.bytes.length ≤ 2 ^ 64 := by
     rw [hrs, hrb, roBytes_length]; decide
   -- the code
-  have hcodeLen : (exeCodeWords.flatMap Program.wordToBytesLE).length = 15504 := by
+  have hcodeLen : (exeCodeWords.flatMap Program.wordToBytesLE).length = 15608 := by
     rw [← hfc1]; simp [elf_length, codeWords_length]
   have hcode := ld_holds hload 0 c hk0 hpre0 hwrap0 0 (exeCodeWords.flatMap Program.wordToBytesLE)
     (by rw [hcodeLen, hcb, codeBytes, List.drop_zero, List.take_take,
-          show min 15504 16384 = 4 * exeCodeWords.length by rw [codeWords_length]; rfl]
+          show min 15608 16384 = 4 * exeCodeWords.length by rw [codeWords_length]; rfl]
         exact hfc1)
   rw [hcs, hcp, BitVec.add_zero] at hcode
   -- the lookup table
@@ -99,7 +99,7 @@ theorem load : LoadStatement := by
     physMem := info.s0_physMemAvail
     fs := info.s0_fs
     trace := info.s0_trace
-    code := Program.CodeLoaded.intro (by decide) (by rw [show exeProgram.code.length = 15504 from hcodeLen]; decide) hcode
+    code := Program.CodeLoaded.intro (by decide) (by rw [show exeProgram.code.length = 15608 from hcodeLen]; decide) hcode
     memory := by
       refine ⟨stk, SepProp.emp, hstkLen, ?_⟩
       have h3 : s0.mem ⊨ ((s0.sp - BitVec.ofNat 64 stackOwned) ↦ₛ stk) ∗ SepProp.emp := by

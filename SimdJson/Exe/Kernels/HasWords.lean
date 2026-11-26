@@ -39,13 +39,13 @@ theorem hasWords_mid {base addr : BitVec 64} {L A W C : List (BitVec 32)}
   · simpa using key 3 (by omega)
 
 theorem exe_hasWords_stage1 : exeProgram.hasWords ExeLabels.stage1 stage1Words :=
-  hasWords_mid (A := exeDriverWords) (C := exeGapWords ++ stage2Words)
+  hasWords_mid (A := exeDriverWords) (C := exeGapWords ++ stage2Words ++ exeTailWords)
     (by unfold exeCodeWords; simp only [List.append_assoc])
     (by decide +kernel) (by decide +kernel)
 
 theorem exe_hasWords_stage2 : exeProgram.hasWords ExeLabels.stage2 stage2Words :=
-  hasWords_mid (A := exeDriverWords ++ stage1Words ++ exeGapWords) (C := [])
-    (by unfold exeCodeWords; simp only [List.append_nil])
+  hasWords_mid (A := exeDriverWords ++ stage1Words ++ exeGapWords) (C := exeTailWords)
+    (by unfold exeCodeWords; rfl)
     (by decide +kernel) (by decide +kernel)
 
 theorem exe_noExtern : ∀ pc, exeProgram.externAt? pc = none := fun _ => rfl
