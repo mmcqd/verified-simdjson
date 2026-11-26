@@ -4,7 +4,7 @@ ARCH_FLAGS := -arch arm64 -mcpu=native
 BUILD := build
 SIMDJSON_PREFIX := $(shell brew --prefix simdjson 2>/dev/null || echo /opt/homebrew/opt/simdjson)
 
-.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check
+.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check exe-bench
 
 all: smoke stage1-block stage1 extract
 
@@ -112,3 +112,9 @@ exe: exe/simdjson
 # scripts/spec/check_json_spec.py (`tape stage2 ...`).
 exe-check: exe/simdjson
 	python3 -I scripts/exe_check.py $(wildcard build/spec_check_*/tapelist.txt)
+
+# Whole-process speed of exe/simdjson against programs built from simdjson, yyjson and sonic-cpp
+# (bench/exe/), in a Linux container. Needs Docker with an image that has clang
+# (scripts/exe_bench.py: a64-kbuild:trixie) and the library sources in build/third_party.
+exe-bench: exe/simdjson
+	python3 -I scripts/exe_bench.py
