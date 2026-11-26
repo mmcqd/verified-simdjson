@@ -45,7 +45,7 @@ status `2`).
 
 ### The executable, in full
 
-`exe/simdjson` is a static Linux AArch64 program: both kernels, their tables and about a hundred
+`exe/simdjson` is a static Linux AArch64 program: both kernels, their tables and about 130
 instructions around them (`asm/simdjson.S`, built by `make exe`). It reads a text from standard
 input and writes the parsed value to standard output as a `simdjson::dom` tape. The theorems are
 about the bytes of that file, as Linux loads and runs them (`SimdJson/Exe/Theorems.lean`):
@@ -82,9 +82,9 @@ statements), `Spec/Grammar.lean`, the types `Json` and `JsonNumber` and `utf8Enc
 `decodeOutput` and `memoryNeeded` in `Exe/Spec.lean`, and `elf` and `syscalls` in
 `Exe/Statement.lean`.
 
-**Limits.** Inputs must be shorter than 2 GiB. The output is the tape and the whole string
-buffer (`3 n + 64` bytes), so it is larger than the input; the theorem says what it decodes to,
-not what its bytes are. The program makes four system calls (`read`, `write`, `brk`,
+**Limits.** Inputs must be shorter than 2 GiB. The output is the tape and the string buffer up
+to the end of its last string (on the files we tried, the same bytes as `simdjson::dom`'s own
+tape and string buffer); the theorem says what it decodes to, not what its bytes are. The program makes four system calls (`read`, `write`, `brk`,
 `exit_group`), and the theorem is about the machine model's versions of them: `read` delivers
 everything asked for up to the end of the input, and running out of memory is an outcome of
 `brk`, not of touching a page.
