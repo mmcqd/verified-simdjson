@@ -17,7 +17,7 @@ open Arm64 Arm64.Process
 set_option maxRecDepth 100000 in
 /-- The bytes of the executable `exe/simdjson` (61,440 of them). -/
 def elf : List (BitVec 8) :=
-  chunked_file_bytes% "../../exe/simdjson" sha256 "1c809145bb66b479827df46167c49716b6d66128985c7590207cd3d5f5c5620b"
+  chunked_file_bytes% "../../exe/simdjson" sha256 "61bb28e4a40bd778bca34697cb0447c943c41dc66c424f4f2133bb64d86b8caf"
 
 /-- Bytes as the machine model has them, as the `ByteArray` the specification is about. -/
 def toByteArray (bytes : List (BitVec 8)) : ByteArray := ⟨(bytes.map UInt8.ofBitVec).toArray⟩

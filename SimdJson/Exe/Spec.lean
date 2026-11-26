@@ -17,8 +17,8 @@ The value is written in the kernels' own format, the `simdjson::dom` tape:
 
 (all little-endian). `decodeOutput` below is the rule for reading it; it is `decodeTape`
 (`Format/Tape.lean`) behind a 16-byte header. The specification says what the output *decodes
-to*, not what its bytes are: the string buffer is written whole, and the bytes of it that no
-string occupies are unspecified.
+to*, not what its bytes are. (The program writes the string buffer up to the end of its last
+string, so `nstr` is the number of bytes the strings occupy.)
 
 This file is pure (no machine model), so that `scripts/spec/ExeCheck.lean` can run it against
 the real program's output. The theorem statement is in `Statement.lean`.

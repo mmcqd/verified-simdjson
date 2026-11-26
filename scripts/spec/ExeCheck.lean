@@ -1,4 +1,5 @@
 import SimdJson.Exe.Statement
+import SimdJson.Exe.StringsEnd
 /-!
 Test driver for the statement of the executable's theorem (`SimdJson.Exe.ExeCorrectStatement`):
 does the real program, run on real Linux, do what `SimdJson.Exe.Correct` asks?
@@ -15,6 +16,12 @@ It also checks that the term the theorem is about, `SimdJson.Exe.elf`, is byte f
 `ELF` (default `exe/simdjson`), and that `memoryNeeded` covers what the program allocates
 (`allocated`, a transcription of the arithmetic at `_start` in `asm/simdjson.S`) on a spread of
 lengths, and the 2,049 MiB the input buffer can reach for an input that is too long.
+
+And it checks the walk that decides how much of the string buffer is written
+(`SimdJson.Exe.stringsEnd`, `Exe/StringsEnd.lean`) against the program: on every output, the
+walk over the tape and the string bytes written must succeed and end exactly where the output
+ends, and cutting the buffer there must not change the value (`StringsEndStatement`, on real
+data).
 
 The inputs must be small: `parseJson` is the byte-at-a-time reference.
 -/
@@ -50,6 +57,31 @@ def correctB (input : ByteArray) (exitCode : Nat) (stdout : ByteArray) : Bool :=
          | some got => render got == render value
          | none => false)
     | none => exitCode == 1 && stdout.size == 0
+
+/-- The tape image in an output of the right form (as `decodeOutput` builds it). -/
+def imageOf (out : ByteArray) : Option TapeImage :=
+  if out.size < 16 then none
+  else
+    let nwords := u64le out 0
+    let nstr := u64le out 8
+    if out.size ≠ 16 + 8 * nwords + nstr then none
+    else some
+      { words := (Array.range nwords).map (fun i => UInt64.ofNat (u64le out (16 + 8 * i)))
+        strbuf := out.extract (16 + 8 * nwords) out.size }
+
+/-- The walk on a real output: it ends exactly at the end of the string bytes written, and the
+    image cut there (the same image, then) and the image with junk appended decode alike. -/
+def stringsEndB (out : ByteArray) : Bool :=
+  match imageOf out with
+  | none => false
+  | some t =>
+    let padded : TapeImage := { t with strbuf := t.strbuf ++ ByteArray.mk #[0xff, 0x22, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff, 0x7f] }
+    stringsEnd t == some t.strbuf.size &&
+    stringsEnd padded == some t.strbuf.size &&
+    (match decodeTape t, decodeTape padded,
+        decodeTape { padded with strbuf := padded.strbuf.extract 0 t.strbuf.size } with
+     | some a, some b, some c => render a == render b && render a == render c
+     | _, _, _ => false)
 
 /-- Bytes the program takes from the system for an input of `n < 2^31` bytes, as the model's
     `read` delivers it (everything asked for, up to the end of the input): the input buffer,
@@ -98,6 +130,9 @@ def main (args : List String) : IO UInt32 := do
     if !correctB input rc stdout then
       bad := bad + 1
       if bad ≤ 20 then IO.println s!"WRONG {line}: exit {rc}, {stdout.size} bytes of output"
+    if rc == 0 && !stringsEndB stdout then
+      bad := bad + 1
+      if bad ≤ 20 then IO.println s!"STRINGS END WRONG {line}: {stdout.size} bytes of output"
     k := k + 1
   IO.println s!"ExeCheck: {k} runs (exit 0/1/2: {counts}), {lengths.length} lengths, {bad} failures"
   return (if bad == 0 then 0 else 1)

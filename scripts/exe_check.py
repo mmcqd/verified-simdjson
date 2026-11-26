@@ -11,8 +11,9 @@ container (Docker, image debian:bookworm, which must already be present), and mu
 
   * exit 1 with empty stdout exactly when the pipeline rejected, and otherwise exit 0 with
   * stdout = [u64 nwords][u64 nstr][tape][string buffer], where nwords and the tape equal the
-    reference, nstr = 3 * len + 64, and every string the tape refers to has the same bytes in
-    both string buffers (bytes of the buffer that no string occupies are unspecified).
+    reference, nstr is where the last string the tape refers to ends in the reference string
+    buffer (0 if the tape has no string), and the string buffer written is the reference's
+    first nstr bytes.
 
 Hard limits: the container run is killed after 20 minutes; progress is the count of result files.
 """
@@ -79,7 +80,6 @@ def main():
     for k, (path, tape_path, strbuf_path) in enumerate(entries):
         rc = int(open(os.path.join(OUT, "%d.rc" % k)).read())
         got = open(os.path.join(OUT, "%d.bin" % k), "rb").read()
-        size = os.path.getsize(path)
         problem = None
         if tape_path == "-":
             if rc != 1 or got:
@@ -91,20 +91,20 @@ def main():
             n = len(ref_tape) // 8
             if rc != 0:
                 problem = "pipeline accepts; exe exit %d" % rc
-            elif len(got) != 16 + 8 * n + 3 * size + 64:
-                problem = "length %d, expected %d" % (len(got), 16 + 8 * n + 3 * size + 64)
             else:
-                nwords, nstr = struct.unpack_from("<QQ", got, 0)
-                tape = got[16:16 + 8 * n]
-                strbuf = got[16 + 8 * n:]
-                if (nwords, nstr) != (n, 3 * size + 64):
-                    problem = "header (%d, %d)" % (nwords, nstr)
-                elif tape != ref_tape:
-                    problem = "tape differs"
+                # the tape's first and last words are the roots; the entries are between them
+                ref_words = struct.unpack("<%dQ" % n, ref_tape)
+                used = max((off + len(b) for off, b in strings_of(ref_words[1:n - 1], ref_str)), default=0)
+                if len(got) != 16 + 8 * n + used:
+                    problem = "length %d, expected %d" % (len(got), 16 + 8 * n + used)
                 else:
-                    words = struct.unpack("<%dQ" % n, tape)
-                    if strings_of(words, strbuf) != strings_of(words, ref_str):
-                        problem = "a string differs"
+                    nwords, nstr = struct.unpack_from("<QQ", got, 0)
+                    if (nwords, nstr) != (n, used):
+                        problem = "header (%d, %d), expected (%d, %d)" % (nwords, nstr, n, used)
+                    elif got[16:16 + 8 * n] != ref_tape:
+                        problem = "tape differs"
+                    elif got[16 + 8 * n:] != ref_str[:used]:
+                        problem = "string buffer differs"
         if problem:
             bad += 1
             if bad <= 10:

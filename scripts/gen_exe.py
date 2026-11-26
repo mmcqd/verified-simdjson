@@ -7,6 +7,7 @@ The file contains, in one text section and with no relocations:
 
   * `_start` and the I/O code of a static Linux AArch64 executable (read stdin, parse, write the
     result to stdout, exit);
+  * a subroutine of the program, after the kernels (how much of the string buffer is in use);
   * the two kernels, copied verbatim from asm/stage1.S and asm/stage2.S (the sources the proofs
     are about) with their local labels prefixed so that the two can share a file;
   * Stage 1's 24,576-byte lookup table and Stage 2's 13,392-byte table block as data.
@@ -62,8 +63,9 @@ DRIVER = r"""
 //   stdin   a JSON text shorter than 2 GiB
 //   stdout  if the text is JSON (RFC 8259) whose value simdjson::dom can represent:
 //             [u64 nwords] [u64 nstr] [nwords tape words] [nstr string-buffer bytes]
-//           (little-endian; nstr = 3 * length + 64; the tape format is described at the top of
-//           the Stage 2 kernel below); otherwise nothing
+//           (little-endian; nstr is the part of the string buffer in use, up to the end of its
+//           last string; the tape format is described at the top of the Stage 2 kernel below);
+//           otherwise nothing
 //   exit    0 parsed; 1 not JSON; 2 input of 2 GiB or more; 3 read or write error;
 //           4 the kernel refused memory
 //
@@ -154,8 +156,7 @@ _start:
     bl      _simdjson_stage2            // x0 = number of tape words, or -1
     cmp     x0, #0
     b.lt    .Lexe_not_json
-    add     x9, x20, x20, lsl #1
-    add     x27, x9, #64                // string-buffer bytes: 3 * len + 64
+    bl      .Lexe_used                  // x27 = string-buffer bytes in use; x0 is kept
     stp     x0, x27, [x21, #48]         // header: [nwords] [nstr]; the tape follows it
     add     x1, x21, #48
     lsl     x2, x0, #3
@@ -163,7 +164,9 @@ _start:
     bl      .Lexe_write_all
     mov     x1, x26
     mov     x2, x27
+    cbz     x27, .Lexe_done             // no strings: nothing more to write
     bl      .Lexe_write_all
+.Lexe_done:
     mov     x0, #0
     b       .Lexe_exit
 .Lexe_not_json:
@@ -204,6 +207,52 @@ _start:
     ret
 """
 
+# Placed after Stage 2, so that no address before it depends on its length.
+DRIVER_TAIL = r"""
+// ---------------------------------------------------------------------------------------------
+// How much of the string buffer is in use: x27 = the largest (offset + 4 + length + 1) over the
+// string words of the tape, or 0 if there are none. Every string is [u32 length][bytes][0] at
+// the offset its tape word holds, so this is where the last string ends.
+//
+//   in:  x0 = number of tape words, x23 = tape, x26 = string buffer
+//   out: x27; x0 is preserved; x10-x15 are clobbered
+//
+// The walk goes over tape[1 .. nwords - 1), the words between the two root words. A word tagged
+// 'l', 'u' or 'd' is a number and the next word is its value, which is skipped; every other word
+// is one entry.
+    .p2align 2
+.Lexe_used:
+    mov     x27, #0
+    add     x10, x23, #8                // tape[1]
+    add     x11, x23, x0, lsl #3
+    sub     x11, x11, #8                // the final root word
+    mov     x14, #'u'
+    mov     x15, #'d'
+.Lexe_walk:
+    cmp     x10, x11
+    b.hs    .Lexe_walked
+    ldr     x12, [x10], #8
+    lsr     x13, x12, #56               // the tag
+    cmp     x13, #'"'
+    b.eq    .Lexe_walk_string
+    cmp     x13, #'l'
+    ccmp    x13, x14, #4, ne
+    ccmp    x13, x15, #4, ne
+    b.ne    .Lexe_walk
+    add     x10, x10, #8                // a number: skip its value word
+    b       .Lexe_walk
+.Lexe_walk_string:
+    and     x12, x12, #0x00ffffffffffffff   // the string's offset
+    ldr     w13, [x26, x12]             // its length
+    add     x12, x12, x13
+    add     x12, x12, #5                // offset + 4 + length + 1
+    cmp     x12, x27
+    csel    x27, x12, x27, hi
+    b       .Lexe_walk
+.Lexe_walked:
+    ret
+"""
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -229,6 +278,7 @@ def main():
                "// Stage 2 (asm/stage2.S, verbatim; local labels prefixed `.Ls2_`)\n"
                "// =============================================================================================\n")
     out.append(kernel_source("asm/stage2.S", "s2"))
+    out.append(DRIVER_TAIL)
     out.append("\n// =============================================================================================\n"
                "// Tables: read-only data, starting on a page of their own so that the ELF file can map the\n"
                "// code read + execute and the tables read-only\n"

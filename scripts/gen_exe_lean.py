@@ -9,6 +9,7 @@ The code segment of exe/simdjson is
     Stage 1                                                            stage1Words (Stage1Code.lean)
     alignment padding                                                  exeGapWords
     Stage 2                                                            stage2Words (Stage2Code.lean)
+    the program's subroutine `.Lexe_used`                              exeTailWords
     `nop`s to the end of the page
 
 This script checks that the kernels sit in the object file exactly as build/stage1.o and
@@ -59,14 +60,18 @@ def main():
     assert words[a2 // 4: a2 // 4 + len(s2)] == s2, "Stage 2 differs from build/stage2.o"
     driver = words[: a1 // 4]
     gap = words[a1 // 4 + len(s1): a2 // 4]
-    end = a2 + 4 * len(s2)
-    assert all(w == 0xD503201F for w in words[end // 4: rodata // 4]), "something other than nop after Stage 2"
+    tail_at = a2 + 4 * len(s2)
+    assert sym[".Lexe_used"] == tail_at, "the subroutine does not directly follow Stage 2"
+    end = sym[".Lexe_walked"] + 4                        # `.Lexe_walked` is the final `ret`
+    tail = words[tail_at // 4: end // 4]
+    assert tail[-1] == 0xD65F03C0, "the subroutine does not end in ret"
+    assert all(w == 0xD503201F for w in words[end // 4: rodata // 4]), "something other than nop after the code"
     assert sym[".Lexe_lut"] == rodata and rodata % 4096 == 0
 
     disasm = {}
     for line in run(["otool", "-tv", str(obj)]).splitlines():
         m = re.match(r"^([0-9a-fA-F]{16})\s+(.*)$", line)
-        if m and int(m.group(1), 16) < a1:
+        if m and (int(m.group(1), 16) < a1 or tail_at <= int(m.group(1), 16) < end):
             disasm[int(m.group(1), 16)] = " ".join(m.group(2).split())
     labels = {v: k for k, v in sym.items() if k.startswith(".Lexe_") or k == "_start"}
 
@@ -84,14 +89,25 @@ def main():
     o.append("]\n\n")
     o.append("/-- The padding between Stage 1 and Stage 2. -/\n")
     o.append("def exeGapWords : List (BitVec 32) := [%s]\n\n" % ", ".join("0x%08x#32" % w for w in gap))
-    o.append("/-- The executable's code: the program, Stage 1, Stage 2 (%d words). -/\n" % (end // 4))
-    o.append("def exeCodeWords : List (BitVec 32) :=\n  exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words\n\n")
+    o.append("/-- The program's subroutine after Stage 2 (`.Lexe_used` in `asm/simdjson.S`): how much of the\n"
+             "    string buffer is in use. %d instruction words. -/\n" % len(tail))
+    o.append("def exeTailWords : List (BitVec 32) := [\n")
+    for i, w in enumerate(tail):
+        if tail_at + 4 * i in labels:
+            o.append("  -- %s:\n" % labels[tail_at + 4 * i])
+        o.append("  0x%08x#32%s  -- %4x: %s\n" % (w, "," if i + 1 < len(tail) else " ", tail_at + 4 * i,
+                                              disasm.get(tail_at + 4 * i, "")))
+    o.append("]\n\n")
+    o.append("/-- The executable's code: the program, Stage 1, Stage 2, the program's subroutine (%d words). -/\n" % (end // 4))
+    o.append("def exeCodeWords : List (BitVec 32) :=\n"
+             "  exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words ++ exeTailWords\n\n")
     o.append("/-! Addresses in the running executable. -/\nnamespace ExeLabels\n\n")
     base = gen_exe.TEXT_VADDR
     o.append("/-- Where the code segment is mapped; also the entry point `_start`. -/\n")
     o.append("abbrev textBase : BitVec 64 := 0x%x#64\n" % base)
-    for name in ["_start", ".Lexe_grow", ".Lexe_read", ".Lexe_parse", ".Lexe_not_json", ".Lexe_too_large",
-                 ".Lexe_no_memory", ".Lexe_io_error", ".Lexe_exit", ".Lexe_brk", ".Lexe_write_all"]:
+    for name in ["_start", ".Lexe_grow", ".Lexe_read", ".Lexe_parse", ".Lexe_done", ".Lexe_not_json",
+                 ".Lexe_too_large", ".Lexe_no_memory", ".Lexe_io_error", ".Lexe_exit", ".Lexe_brk",
+                 ".Lexe_write_all", ".Lexe_used", ".Lexe_walk", ".Lexe_walk_string", ".Lexe_walked"]:
         lean = name.replace(".Lexe_", "").replace("_start", "start")
         o.append("abbrev %s : BitVec 64 := 0x%x#64\n" % (lean, base + sym[name]))
     o.append("/-- `_simdjson_stage1_lut` and `_simdjson_stage2`. -/\n")

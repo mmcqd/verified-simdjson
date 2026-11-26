@@ -2,6 +2,7 @@ import ProofLib.SepLogic.WP.StepsProcess
 import SimdJson.Proofs.PipelineStatement
 import SimdJson.Generated.ExeCode
 import SimdJson.Exe.Statement
+import SimdJson.Exe.StringsEnd
 
 /-!
 # The executable is correct: how the proof is divided
@@ -17,6 +18,7 @@ can be proved independently:
 | `Stage1InExeStatement`     | `stage1_correct`, for the copy of Stage 1 inside the executable      |
 | `PipelineInExeStatement`   | `PipelineStatement`, for the copy of Stage 2 inside the executable   |
 | `TapeSizeStatement`        | a tape that holds the input's value fits the tape buffer             |
+| `StringsEndStatement`      | the string buffer can be cut where its last string ends (`StringsEnd.lean`) |
 | `ReadPhaseStatement`       | `_start` to `.Lexe_parse`: the input is in memory (or exit 2 / OOM)  |
 | `ParsePhaseStatement`      | `.Lexe_parse` to the end: the right exit status and output (or OOM)  |
 | `RunStatement`             | the two phases together: every `Started` state `Finishes`            |
@@ -39,8 +41,9 @@ open Arm64 Arm64.Process ProofLib SimdJson.Spec SimdJson.Format SimdJson.Generat
 open SimdJson.Proofs.Stage1Bridge (inputBytes)
 open SimdJson.Proofs.FlattenAsm (stage1LutMem u32Bytes)
 
-/-- The program the proofs step through: the executable's code (the driver, Stage 1, Stage 2) at
-    the address the file maps it to, with the four system calls of `syscalls`. -/
+/-- The program the proofs step through: the executable's code (the driver, Stage 1, Stage 2, the
+    driver's subroutine `.Lexe_used`) at the address the file maps it to, with the four system
+    calls of `syscalls`. -/
 def exeProgram : Program := Program.ofWords ExeLabels.textBase exeCodeWords (svc := syscalls)
 
 /-- Bytes of stack below the initial stack pointer that the proofs own (the kernels need 2,480). -/
@@ -115,7 +118,7 @@ def Finishes (inputs : ProcessInputs) (s : State) : Prop :=
 /-! ## The file and the loader -/
 
 /-- **What is in the file** (to be proved; computation): from file offset `0x1000`, the code
-    `exeCodeWords` (the program, Stage 1, Stage 2) as little-endian words; from `0x5000`, Stage 1's
+    `exeCodeWords` (the program, Stage 1, Stage 2, the program's subroutine) as little-endian words; from `0x5000`, Stage 1's
     lookup table; from `0xb000`, Stage 2's table block. These are the code segment's and the
     read-only segment's contents at `ExeLabels.textBase`, `ExeLabels.lut` and `ExeLabels.tables`
     (the file maps offset `0x1000` to `textBase`). -/
@@ -214,11 +217,13 @@ def ReadPhaseStatement : Prop :=
   ∀ (inputs : ProcessInputs) (s0 : State), Started inputs s0 →
     Finishes inputs s0 ∨ ∃ s, Steps exeProgram s0 s ∧ AtParse inputs s
 
-/-- **Parsing and writing** (to be proved from the three statements above and
-    `Pipeline.stage1_rejects`; `.Lexe_parse` to the end): the program allocates the work area, runs Stage 1 and Stage 2, writes the result and
+/-- **Parsing and writing** (to be proved from the three statements above,
+    `StringsEndStatement` and `Pipeline.stage1_rejects`; `.Lexe_parse` to the end): the program
+    allocates the work area, runs Stage 1 and Stage 2, finds how much of the string buffer is in
+    use (`.Lexe_used`), writes the header, the tape and that much of the string buffer, and
     exits — as `Correct` asks, or out of memory. -/
 def ParsePhaseStatement : Prop :=
-  Stage1InExeStatement → PipelineInExeStatement → TapeSizeStatement →
+  Stage1InExeStatement → PipelineInExeStatement → TapeSizeStatement → StringsEndStatement →
   ∀ (inputs : ProcessInputs) (s : State), AtParse inputs s → Finishes inputs s
 
 /-- **The whole run**: every `Started` state finishes. -/

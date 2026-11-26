@@ -77,16 +77,17 @@ def exeDriverWords : List (BitVec 32) := [
   0x940004fa#32,  --   f8: bl _simdjson_stage2
   0xf100001f#32,  --   fc: cmp x0, #0x0
   0x540001ab#32,  --  100: b.lt .Lexe_not_json
-  0x8b140689#32,  --  104: add x9, x20, x20, lsl #1
-  0x9101013b#32,  --  108: add x27, x9, #0x40
-  0xa9036ea0#32,  --  10c: stp x0, x27, [x21, #0x30]
-  0x9100c2a1#32,  --  110: add x1, x21, #0x30
-  0xd37df002#32,  --  114: lsl x2, x0, #3
-  0x91004042#32,  --  118: add x2, x2, #0x10
-  0x94000016#32,  --  11c: bl .Lexe_write_all
-  0xaa1a03e1#32,  --  120: mov x1, x26
-  0xaa1b03e2#32,  --  124: mov x2, x27
+  0x94000ee3#32,  --  104: bl .Lexe_used
+  0xa9036ea0#32,  --  108: stp x0, x27, [x21, #0x30]
+  0x9100c2a1#32,  --  10c: add x1, x21, #0x30
+  0xd37df002#32,  --  110: lsl x2, x0, #3
+  0x91004042#32,  --  114: add x2, x2, #0x10
+  0x94000017#32,  --  118: bl .Lexe_write_all
+  0xaa1a03e1#32,  --  11c: mov x1, x26
+  0xaa1b03e2#32,  --  120: mov x2, x27
+  0xb400005b#32,  --  124: cbz x27, .Lexe_done
   0x94000013#32,  --  128: bl .Lexe_write_all
+  -- .Lexe_done:
   0xd2800000#32,  --  12c: mov x0, #0x0
   0x14000008#32,  --  130: b .Lexe_exit
   -- .Lexe_not_json:
@@ -128,9 +129,44 @@ def exeDriverWords : List (BitVec 32) := [
 /-- The padding between Stage 1 and Stage 2. -/
 def exeGapWords : List (BitVec 32) := [0xd503201f#32, 0xd503201f#32]
 
-/-- The executable's code: the program, Stage 1, Stage 2 (3876 words). -/
+/-- The program's subroutine after Stage 2 (`.Lexe_used` in `asm/simdjson.S`): how much of the
+    string buffer is in use. 26 instruction words. -/
+def exeTailWords : List (BitVec 32) := [
+  -- .Lexe_used:
+  0xd280001b#32,  -- 3c90: mov x27, #0x0
+  0x910022ea#32,  -- 3c94: add x10, x23, #0x8
+  0x8b000eeb#32,  -- 3c98: add x11, x23, x0, lsl #3
+  0xd100216b#32,  -- 3c9c: sub x11, x11, #0x8
+  0xd2800eae#32,  -- 3ca0: mov x14, #0x75
+  0xd2800c8f#32,  -- 3ca4: mov x15, #0x64
+  -- .Lexe_walk:
+  0xeb0b015f#32,  -- 3ca8: cmp x10, x11
+  0x54000242#32,  -- 3cac: b.hs .Lexe_walked
+  0xf840854c#32,  -- 3cb0: ldr x12, [x10], #0x8
+  0xd378fd8d#32,  -- 3cb4: lsr x13, x12, #56
+  0xf10089bf#32,  -- 3cb8: cmp x13, #0x22
+  0x540000e0#32,  -- 3cbc: b.eq .Lexe_walk_string
+  0xf101b1bf#32,  -- 3cc0: cmp x13, #0x6c
+  0xfa4e11a4#32,  -- 3cc4: ccmp x13, x14, #0x4, ne
+  0xfa4f11a4#32,  -- 3cc8: ccmp x13, x15, #0x4, ne
+  0x54fffee1#32,  -- 3ccc: b.ne .Lexe_walk
+  0x9100214a#32,  -- 3cd0: add x10, x10, #0x8
+  0x17fffff5#32,  -- 3cd4: b .Lexe_walk
+  -- .Lexe_walk_string:
+  0x9240dd8c#32,  -- 3cd8: and x12, x12, #0xffffffffffffff
+  0xb86c6b4d#32,  -- 3cdc: ldr w13, [x26, x12]
+  0x8b0d018c#32,  -- 3ce0: add x12, x12, x13
+  0x9100158c#32,  -- 3ce4: add x12, x12, #0x5
+  0xeb1b019f#32,  -- 3ce8: cmp x12, x27
+  0x9a9b819b#32,  -- 3cec: csel x27, x12, x27, hi
+  0x17ffffee#32,  -- 3cf0: b .Lexe_walk
+  -- .Lexe_walked:
+  0xd65f03c0#32   -- 3cf4: ret
+]
+
+/-- The executable's code: the program, Stage 1, Stage 2, the program's subroutine (3902 words). -/
 def exeCodeWords : List (BitVec 32) :=
-  exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words
+  exeDriverWords ++ stage1Words ++ exeGapWords ++ stage2Words ++ exeTailWords
 
 /-! Addresses in the running executable. -/
 namespace ExeLabels
@@ -141,6 +177,7 @@ abbrev start : BitVec 64 := 0x400000#64
 abbrev grow : BitVec 64 := 0x40001c#64
 abbrev read : BitVec 64 := 0x400028#64
 abbrev parse : BitVec 64 := 0x400068#64
+abbrev done : BitVec 64 := 0x40012c#64
 abbrev not_json : BitVec 64 := 0x400134#64
 abbrev too_large : BitVec 64 := 0x40013c#64
 abbrev no_memory : BitVec 64 := 0x400144#64
@@ -148,11 +185,15 @@ abbrev io_error : BitVec 64 := 0x40014c#64
 abbrev exit : BitVec 64 := 0x400150#64
 abbrev brk : BitVec 64 := 0x40015c#64
 abbrev write_all : BitVec 64 := 0x400174#64
+abbrev used : BitVec 64 := 0x403c90#64
+abbrev walk : BitVec 64 := 0x403ca8#64
+abbrev walk_string : BitVec 64 := 0x403cd8#64
+abbrev walked : BitVec 64 := 0x403cf4#64
 /-- `_simdjson_stage1_lut` and `_simdjson_stage2`. -/
 abbrev stage1 : BitVec 64 := 0x4001a0#64
 abbrev stage2 : BitVec 64 := 0x4014e0#64
 /-- First address after the code. -/
-abbrev codeEnd : BitVec 64 := 0x403c90#64
+abbrev codeEnd : BitVec 64 := 0x403cf8#64
 /-- The read-only segment: Stage 1's lookup table, then Stage 2's table block. -/
 abbrev lut : BitVec 64 := 0x404000#64
 abbrev tables : BitVec 64 := 0x40a000#64
