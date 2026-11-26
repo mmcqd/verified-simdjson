@@ -4,7 +4,7 @@ ARCH_FLAGS := -arch arm64 -mcpu=native
 BUILD := build
 SIMDJSON_PREFIX := $(shell brew --prefix simdjson 2>/dev/null || echo /opt/homebrew/opt/simdjson)
 
-.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check exe-bench
+.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check exe-bench inproc-bench
 
 all: smoke stage1-block stage1 extract
 
@@ -118,3 +118,8 @@ exe-check: exe/simdjson
 # (scripts/exe_bench.py: a64-kbuild:trixie) and the library sources in build/third_party.
 exe-bench: exe/simdjson
 	python3 -I scripts/exe_bench.py
+
+# The kernels called in process against the same libraries, the same harness on macOS and in
+# the Linux container (bench/exe/inproc_bench.cpp): input in memory, warm buffers, parse only.
+inproc-bench:
+	python3 -I scripts/inproc_bench.py
