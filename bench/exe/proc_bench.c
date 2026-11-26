@@ -4,11 +4,12 @@
 //
 //   proc_bench REPS_SMALL REPS_LARGE FILE... -- NAME=PATH[@OUTFILE]...
 //
-// With @OUTFILE the program's standard output goes to that file (truncated each run) instead of
-// /dev/null.
+// With @OUTFILE the program's standard output goes to that file, created for the run, instead
+// of /dev/null. The file is removed after each run, outside the timed region, so no program is
+// charged for freeing an earlier run's output.
 //
 // A file of 8 MB or more gets REPS_LARGE rounds. Output: one line per (file, program):
-//   file bytes program median_us best_us exit
+//   file bytes program median_us best_us exit user_us sys_us minor_faults   (the last three: means)
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdio.h>
@@ -50,6 +51,7 @@ static double run(const char *spec, const char *file, int *status) {
   struct rusage ru;
   wait4(pid, &st, 0, &ru);
   double t1 = now_us();
+  if (at) unlink(at + 1);
   g_user = ru.ru_utime.tv_sec * 1e6 + ru.ru_utime.tv_usec;
   g_sys = ru.ru_stime.tv_sec * 1e6 + ru.ru_stime.tv_usec;
   g_flt = ru.ru_minflt;
