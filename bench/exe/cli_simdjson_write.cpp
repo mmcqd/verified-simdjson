@@ -1,7 +1,7 @@
 // simdjson dom::parser, writing its result: read standard input, parse to the DOM tape, and
 // write the tape and the used part of the string buffer to standard output, in the layout
-// exe/simdjson uses: [u64 nwords] [u64 nstr] [tape] [string bytes]. The used length is found the
-// way the trimmed-output experiment (scripts/exp_exe_trim.py) finds it: one walk over the tape.
+// exe/simdjson uses: [u64 nwords] [u64 nstr] [tape] [string bytes]. The used length is found
+// by one walk over the tape, matching exe/simdjson's .Lexe_used subroutine.
 // Exit 0 if it parsed, 1 if not.
 #include "read_all.h"
 #include "simdjson.h"
@@ -23,8 +23,10 @@ int main() {
   const uint64_t *tape = parser.doc.tape.get();
   const uint8_t *str = parser.doc.string_buf.get();
   uint64_t nwords = tape[0] & 0x00ffffffffffffffull, used = 0;
-  for (uint64_t i = 1; i + 1 < nwords; i++) {
-    uint64_t w = tape[i];
+  const uint64_t *p = tape + 1;
+  const uint64_t *end = tape + nwords - 1;
+  while (p < end) {
+    uint64_t w = *p++;
     uint8_t tag = (uint8_t)(w >> 56);
     if (tag == '"') {
       uint64_t off = w & 0x00ffffffffffffffull;
@@ -32,7 +34,10 @@ int main() {
       memcpy(&n, str + off, 4);
       if (off + n + 5 > used) used = off + n + 5;
     } else if (tag == 'l' || tag == 'u' || tag == 'd') {
-      i++;
+      // Keep the skip as a branch (matching exe/simdjson's .Lexe_used) rather than a
+      // branchless csel, which otherwise creates a ~9-cycle serial load-to-address chain.
+      asm volatile("" : "+r"(p));
+      p++;
     }
   }
   uint64_t header[2] = {nwords, used};

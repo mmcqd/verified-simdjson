@@ -4,3 +4,7 @@ build/
 *.o
 *.dSYM/
 .beam/
+.agents/
+.gemini/
+.claude/
+.DS_Store

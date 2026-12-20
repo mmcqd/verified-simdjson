@@ -4,7 +4,8 @@
     python3 -I scripts/inproc_bench.py [--format-only]
 
 Runs scripts/inproc_bench.sh natively (macOS) and in a Linux container (Docker image
-a64-kbuild:trixie; no network is used), and prints the two side by side: the proved kernels
+verified-simdjson-bench:trixie, built via `make bench-image`; no network is used), and prints
+the two side by side: the proved kernels
 called directly against simdjson, yyjson and sonic-cpp, input in memory, buffers warm and reused,
 only the parse call timed. Raw lines are kept in build/exe/inproc_{macos,linux}.txt;
 `--format-only` prints the tables from those files without running anything.
@@ -17,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-IMAGE = "a64-kbuild:trixie"
+IMAGE = os.environ.get("BENCH_IMAGE", "verified-simdjson-bench:trixie")
 PARSERS = ["verified", "stage1", "v_exe", "v_aligned", "simdjson", "yyjson", "yy_insitu", "sonic"]
 OTHERS = ["simdjson", "yyjson", "yy_insitu", "sonic"]
 

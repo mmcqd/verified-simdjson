@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run the three page-size probes. Runs INSIDE a Linux container that has clang:
 #
-#   R=$(pwd); docker run --rm -v "$R:$R:ro" a64-kbuild:trixie sh $R/scripts/pagesize_probe.sh $R
+#   R=$(pwd); docker run --rm -v "$R:$R:ro" verified-simdjson-bench:trixie sh $R/scripts/pagesize_probe.sh $R
 #
 # What they show (Apple M4 under virtualization, Linux 4 KB pages + transparent huge pages):
 # Stage 2 loses 20-40% on string-heavy files exactly when its two output buffers, the tape and

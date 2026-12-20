@@ -1,0 +1,15 @@
+verified-simdjson
+Copyright 2026 Matthew McQuaid
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+---
+
+Third-party notices:
+
+1. third_party/arm64-semantics/
+   Copyright 2026 Google LLC
+   Licensed under the Apache License, Version 2.0 (see third_party/arm64-semantics/LICENSE).
+   Vendored byte-for-byte unmodified from Google DeepMind's `google-deepmind/code-verification`
+   at commit `b0f729a` (`Arm64/` and `ProofLib/` packages; non-library directories `Arm64/Testing/`,
+   `CaseStudies/`, `VerifiedLibraries/`, `scripts/`, and `tools/` omitted).

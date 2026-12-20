@@ -72,7 +72,7 @@ theorem pp_stack_eq (a : BitVec 64) (gA gC : Nat → BitVec 64) (sc : List (BitV
   simp only [List.length_append, SimdJson.Pipeline.u64Bytes_length', h]
   unfold Stage1.StackFrame ringMem s1xStack frameSlots bytesAt mkFrame
   simp only [u64Buf, BitVec.add_sub_cancel, BitVec.add_assoc, BitVec.reduceAdd,
-    BitVec.reduceOfNat, Nat.reduceAdd, Nat.reduceMul, Fin.isValue, Fin.val_zero, Fin.val_one,
+    Nat.reduceAdd, Nat.reduceMul, Fin.isValue, Fin.val_zero, Fin.val_one,
     Fin.val_two, sepConj_emp, Nat.zero_add]
   have e3 : ((3 : Fin 4) : Nat) = 3 := rfl
   rw [e3]

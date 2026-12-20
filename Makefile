@@ -1,10 +1,17 @@
 CC := clang
 CXX := clang++
-ARCH_FLAGS := -arch arm64 -mcpu=native
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+  ARCH_FLAGS := -arch arm64 -mcpu=native
+  EXE_AS_FLAGS := -arch arm64
+else
+  ARCH_FLAGS := -march=armv8.4-a+aes+sha3
+  EXE_AS_FLAGS := -march=armv8.4-a+aes+sha3
+endif
 BUILD := build
 SIMDJSON_PREFIX := $(shell brew --prefix simdjson 2>/dev/null || echo /opt/homebrew/opt/simdjson)
 
-.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check exe-bench inproc-bench
+.PHONY: all smoke stage1-block stage1 extract renumber lean baseline clean exe gen-exe exe-check exe-bench inproc-bench bench-deps bench-image
 
 all: smoke stage1-block stage1 extract
 
@@ -98,15 +105,26 @@ clean:
 # them in one assembly file. `make exe` assembles it and wraps the bytes in a static ELF,
 # exe/simdjson, which is committed too: it is the file the end-to-end theorem is about
 # (SimdJson/Exe/Statement.lean pins its SHA-256).
-gen-exe:
+$(BUILD)/tapespec/tables.bin: scripts/spec/tables_dump.cpp bench/exp2/s2_tables.h | $(BUILD)
+	mkdir -p $(BUILD)/tapespec
+	$(CXX) -std=c++20 -O2 -Ibench/exp2 scripts/spec/tables_dump.cpp -o $(BUILD)/tapespec/tables_dump
+	./$(BUILD)/tapespec/tables_dump $@
+
+gen-exe: $(BUILD)/tapespec/tables.bin
 	python3 scripts/gen_exe.py
 
 exe/simdjson: asm/simdjson.S scripts/mkelf.py scripts/gen_exe.py | $(BUILD)
 	mkdir -p $(BUILD)/exe exe
-	$(CC) -arch arm64 -c asm/simdjson.S -o $(BUILD)/exe/simdjson.o
+	$(CC) $(EXE_AS_FLAGS) -c asm/simdjson.S -o $(BUILD)/exe/simdjson.o
 	python3 scripts/mkelf.py $(BUILD)/exe/simdjson.o $@
 
 exe: exe/simdjson
+
+bench-deps:
+	bash scripts/fetch_bench_deps.sh
+
+bench-image: bench/exe/Dockerfile
+	docker build -t verified-simdjson-bench:trixie -f bench/exe/Dockerfile .
 
 # Needs Docker with the image debian:bookworm, and the tape lists written by
 # scripts/spec/check_json_spec.py (`tape stage2 ...`).
@@ -114,8 +132,7 @@ exe-check: exe/simdjson
 	python3 -I scripts/exe_check.py $(wildcard build/spec_check_*/tapelist.txt)
 
 # Whole-process speed of exe/simdjson against programs built from simdjson, yyjson and sonic-cpp
-# (bench/exe/), in a Linux container. Needs Docker with an image that has clang
-# (scripts/exe_bench.py: a64-kbuild:trixie) and the library sources in build/third_party.
+# (bench/exe/), in a Linux container. Run `make bench-deps bench-image` first on a fresh clone.
 exe-bench: exe/simdjson
 	python3 -I scripts/exe_bench.py
 

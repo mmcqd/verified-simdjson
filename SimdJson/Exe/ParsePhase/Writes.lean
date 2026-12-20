@@ -74,7 +74,7 @@ theorem pp_writes_strings (inputs : ProcessInputs) (s1 : State) (e : Nat) (a : B
     refine pp_step_bl (by simp) (by simp [hrun]) hf3 ?_
     have hl : (str.take e).length = e := by rw [List.length_take]; omega
     refine pp_call (pp_write_all e (str.take e) _ a hl (by simp) (by simp [hrun])
-      (by simp [hx26]) (by simp [hx27, hl]) (by omega) (by omega)) (Entails.refl _) ?_
+      (by simp) (by simp [hl]) (by omega) (by omega)) (Entails.refl _) ?_
     intro s2 P2 hpc2 hrun2 ⟨_, htr2, _, _⟩
     refine pp_ok_exit inputs s2 _ (by rw [hpc2]; simp) hrun2 ?_ ?_
     · rw [htr2]; simp [htr, traceStreamBytes_append]

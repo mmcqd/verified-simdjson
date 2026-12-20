@@ -76,13 +76,13 @@ theorem pp_after_stage1 (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
   have hs : (toByteArray inputs.stdin).size = n := by rw [pp_toByteArray_size, hlen]
   by_cases hv : Stage1.ValidUtf8 (toByteArray inputs.stdin)
   · by_cases he : Stage1.EndsInsideString (toByteArray inputs.stdin)
-    · rw [if_neg (fun h => h hv), if_pos he] at hx0
+    · rw [ite_eq_right (fun h => h hv), ite_eq_left he] at hx0
       have sx0 : sf.readReg64 .x0 = -1#64 := pp_eq_neg1_of_toInt _ hx0
       have hslt2 : (-1#64 : BitVec 64).slt 0#64 = true := by decide
       sym_block 2
       refine pp_not_json inputs _ _ (by simp) (by simp [hrun]) (by simp [htr]) hsz ?_
       rw [Pipeline.stage1_rejects _ he]; rfl
-    · rw [if_neg (fun h => h hv), if_neg he] at hx0
+    · rw [ite_eq_right (fun h => h hv), ite_eq_right he] at hx0
       have hle := Stage1.referenceIndices_size_le (toByteArray inputs.stdin)
       have sx0 : sf.readReg64 .x0 =
           BitVec.ofNat 64 (Pipeline.indexCount (pp_s1call inputs n w)) :=
@@ -97,7 +97,7 @@ theorem pp_after_stage1 (h2 : PipelineInExeStatement) (hTS : TapeSizeStatement)
         hpc hrun sx0 hx19 hx20 hx21 hx23 hx25 hx26 hal htr hw hv ?_ hidx hbm (by simp) ?_
       · simpa using he
       · simp [Stage2.stackBytes, hstkA, hbs]
-  · rw [if_pos hv] at hx0
+  · rw [ite_eq_left hv] at hx0
     have sx0 : sf.readReg64 .x0 = -2#64 := BitVec.eq_of_toInt_eq (by rw [hx0]; decide)
     have hslt2 : (-2#64 : BitVec 64).slt 0#64 = true := by decide
     sym_block 2

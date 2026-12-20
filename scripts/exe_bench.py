@@ -3,8 +3,9 @@
 
     python3 -I scripts/exe_bench.py [REPS_SMALL] [REPS_LARGE]
 
-Runs scripts/exe_bench.sh in a Linux container (Docker image a64-kbuild:trixie, which has clang;
-no network is used: the libraries are the sources already in build/third_party). Prints, per
+Runs scripts/exe_bench.sh in a Linux container (Docker image verified-simdjson-bench:trixie,
+built via `make bench-image`; no network is used: the libraries are the sources in
+build/third_party fetched via `make bench-deps`). Prints, per
 input file, each program's median wall-clock time and throughput, and three ratios for
 exe/simdjson: against the best other program with all output discarded; writing its output to a
 file in memory against simdjson doing the same; and writing to a file against the best program
@@ -17,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-IMAGE = "a64-kbuild:trixie"
+IMAGE = os.environ.get("BENCH_IMAGE", "verified-simdjson-bench:trixie")
 
 
 def main():
