@@ -1,34 +1,14 @@
 # verified-simdjson
 
-A formally verified, hand-tuned AArch64 `simdjson`-style JSON parser, proved end-to-end directly
-over assembled machine code in Lean 4 against Google DeepMind's unmodified
-[`arm64-semantics`](third_party/arm64-semantics) (`google-deepmind/code-verification` commit
-`b0f729a`).
-
-- **Verified binary:** [`exe/simdjson`](exe/simdjson) — a 61 KiB, libc-free static Linux AArch64
-  ELF binary proved from raw ELF bytes against a declarative RFC 8259 grammar and exact IEEE-754
-  rounding, with zero `sorry`, zero custom axioms, and zero `native_decide` (relying on Lean's
-  standard axioms plus 571 `bv_decide` LRAT certificate axioms). Supports arbitrary nesting depth
-  (up to 2 GiB input) with 2,480 bytes of stack by storing container back-links in the tape.
-- **Preliminary Apple M4 benchmarks:** On the single Apple M4 machine where the kernels were tuned,
-  the verified Stage 1 + Stage 2 kernels average **5.02 GB/s** in-process natively on macOS vs.
-  **3.14 GB/s** for `simdjson::dom` (**1.60×** geomean on the same flat-tape output; **1.53×** vs.
-  the fastest of `simdjson::dom`, `yyjson`, and `sonic-cpp` across 12 files, via an unverified C++
-  harness). Inside a Linux AArch64 VM on the same M4, [`exe/simdjson`](exe/simdjson) runs
-  **1.12×–1.72×** faster than `simdjson::dom` writing the identical tape to `/dev/shm`
-  (**1.12×–1.25×** on 65–67 MB files where process startup is negligible). Not yet benchmarked on
-  bare-metal Linux or other AArch64 CPUs; trades a larger **25× input** virtual memory budget.
-- **Found real bugs fuzzing missed:** Formal verification uncovered an out-of-bounds read/write on
-  truncated inputs with adversarial padding (`S2-2`), a 19-digit exponent accumulator wrap (`S2-1`),
-  and a 2 GiB input-size boundary defect (`S1-1`) — all documented in
-  [`VERIFICATION_FINDINGS.md`](VERIFICATION_FINDINGS.md).
-
----
+A hand-tuned AArch64 `simdjson`-style JSON parser, proved end-to-end from raw ELF bytes
+([`exe/simdjson`](exe/simdjson), 61 KiB static Linux binary, zero libc) in Lean 4 against Google
+DeepMind's unmodified [`arm64-semantics`](third_party/arm64-semantics)
+(`google-deepmind/code-verification` commit `b0f729a`).
 
 ## Main theorems
 
-[`SimdJson/Main.lean`](SimdJson/Main.lean) states the top-level correctness theorems directly over
-the bytes of [`exe/simdjson`](exe/simdjson) (pinned at compile time by SHA-256):
+[`SimdJson/Main.lean`](SimdJson/Main.lean) proves total correctness directly over the
+SHA-256-pinned bytes of [`exe/simdjson`](exe/simdjson):
 
 ```lean
 theorem simdjson_accepts_json (text : List UInt8) (json : Json) (value : DomValue)
@@ -45,108 +25,96 @@ theorem simdjson_rejects_invalid (text : List UInt8)
       (exitCode := 1) (fun stdout => stdout.size = 0)
 ```
 
-For any byte sequence shorter than 2 GiB and any valid Linux process startup with at least
-`25 * len + 2 MiB` of memory available (`ExeRunsTo` guarantees termination with no crash, signal,
-or `stderr` output):
-
-* If `text` parses under the declarative RFC 8259 grammar (`JsonGrammar`) to a `json` value whose
-  numbers `simdjson::dom` can represent (`toDom json = some value`), the process exits with status
-  `0` and writes a well-formed `simdjson::dom` tape on `stdout` that `Exe.decodeOutput` decodes to
-  `value`.
-* Otherwise (invalid JSON, or valid JSON containing an integer outside `[-2^63, 2^64)` or a float
-  rounding to ∞), the process exits with status `1` and writes nothing to `stdout`.
+For any byte sequence `< 2 GiB` and any valid Linux startup with `25 * len + 2 MiB` memory,
+`ExeRunsTo` guarantees termination with no crash, signal, or `stderr`: valid RFC 8259 JSON whose
+numbers `simdjson::dom` can represent exits `0` with a well-formed tape decoding to `value`;
+everything else exits `1` with empty `stdout`. Zero `sorry`, custom axioms, or `native_decide`
+(Lean's 3 standard axioms + 571 `bv_decide` LRAT axioms; zero `bv_decide` on the grammar, rounding,
+and non-vacuity proofs).
 
 Companion theorems in [`SimdJson/Main.lean`](SimdJson/Main.lean) and
 [`SimdJson/Exe/Theorems.lean`](SimdJson/Exe/Theorems.lean):
 
 | Theorem | What it proves |
 |---|---|
-| `SimdJson.simdjson_refuses_long_text` | Inputs of 2 GiB or more exit with status `2` and empty `stdout` (given 2 GiB + 1 MiB memory). |
-| `SimdJson.simdjson_round_trip` | Printing any well-formed `DomValue` (`printJson`) and running `exe/simdjson` produces a tape that decodes back to that exact value. |
-| `SimdJson.Exe.exe_parses_json_or_stops` | Without any memory assumption, the executable either answers correctly or stops for OOM (only when `< memoryNeeded n` bytes were available). It never returns a wrong answer. |
-| `SimdJson.Exe.exe_correct_standard` | Same theorem under `arm64-semantics`'s full modeled Linux syscall table (the binary only invokes `read`, `write`, `brk`, `exit_group`). |
-| `SimdJson.Exe.valid_start_exists` | Non-vacuity: for every `stdin`, a valid Linux `ProcessInputs` with `memoryNeeded` bytes exists. |
-| `SimdJson.Exe.grammar_iff`, `grammar_unique` | The internal reference parser `parseJson` accepts exactly the declarative RFC 8259 grammar `JsonGrammar`, with a unique value per text. |
-| `SimdJson.Format.decimal_rounding`, `nearest_unique` | `decimalToBinary64` is the unique exact rational IEEE-754 `roundTiesToEven` function (and returns `none` iff the magnitude rounds to ∞). |
+| `simdjson_refuses_long_text` | Inputs `≥ 2 GiB` exit `2` with empty `stdout` (given 2 GiB + 1 MiB memory). |
+| `simdjson_round_trip` | Printing any well-formed `DomValue` (`printJson`) and running `exe/simdjson` decodes back to that exact value. |
+| `Exe.exe_parses_json_or_stops` | With no memory assumption, the binary either answers correctly or stops for OOM (only when `< memoryNeeded n`). Never returns a wrong answer. |
+| `Exe.exe_correct_standard` | Same under `arm64-semantics`'s full modeled Linux syscall table (binary uses only `read`, `write`, `brk`, `exit_group`). |
+| `Exe.valid_start_exists` | Non-vacuity: for every `stdin`, a valid `ProcessInputs` with `memoryNeeded` bytes exists. |
+| `Exe.grammar_iff`, `grammar_unique` | The internal reference parser `parseJson` matches `JsonGrammar` exactly, with a unique value per text. |
+| `Format.decimal_rounding`, `nearest_unique` | `decimalToBinary64` is the unique exact rational IEEE-754 `roundTiesToEven` function (`none` iff it rounds to ∞). |
 
 ---
 
-## Verify it yourself
+## Verification highlights
 
-Requires Lean `v4.34.0` (fetched automatically via [`lean-toolchain`](lean-toolchain) if `elan` is
-installed). No external network downloads are needed for Lean dependencies
-(`third_party/arm64-semantics` is vendored in-repo):
-
-```sh
-# 1. Confirm exe/simdjson matches the SHA-256 pinned in SimdJson/Exe/Statement.lean
-shasum -a 256 exe/simdjson
-# 61bb28e4a40bd778bca34697cb0447c943c41dc66c424f4f2133bb64d86b8caf  exe/simdjson
-
-# 2. Build and check all proofs (~4.5 min from scratch on a 12-core machine)
-lake build
-
-# 3. Audit axioms on the headline theorems
-lake env lean --stdin << 'EOF'
-import SimdJson.Main
-#print axioms SimdJson.simdjson_accepts_json
-#print axioms SimdJson.simdjson_rejects_invalid
-#print axioms SimdJson.Exe.valid_start_exists
-#print axioms SimdJson.Exe.grammar_iff
-#print axioms SimdJson.Format.decimal_rounding
-EOF
-```
-
-Expected axiom output:
-- `valid_start_exists`, `grammar_iff`, `grammar_unique`, `print_is_json`, `decimal_rounding`,
-  `nearest_unique`: **`[propext, Classical.choice, Quot.sound]`** only.
-- `simdjson_accepts_json`, `simdjson_rejects_invalid`, `simdjson_refuses_long_text`,
-  `simdjson_round_trip`, `exe_parses_json`, `exe_parses_json_or_stops`, `exe_correct_standard`:
-  **`[propext, Classical.choice, Quot.sound]`** plus **571 `._native.bv_decide.ax_*`** LRAT
-  certificate axioms, and nothing else.
+- **Erased abstract machine ([`SimdJson/Model/Stage2.lean`](SimdJson/Model/Stage2.lean)):** Splits
+  2,540 instructions of indirect-branched threaded assembly into a pure proof over a 7-state
+  abstract machine and per-handler machine-code simulation proofs (including fast-path padding
+  peeks). The abstract machine vanishes from the final theorem.
+- **Verified 3-tier float conversion ([`SimdJson/Spec/Binary64.lean`](SimdJson/Spec/Binary64.lean),
+  [`SimdJson/Proofs/Stage2FloatCorrect.lean`](SimdJson/Proofs/Stage2FloatCorrect.lean)):**
+  Clinger → Eisel–Lemire (`umulh` + 651-entry 128-bit `powerOfFive128` table) → stack big-int
+  fallback proved down to ARM64 instructions against an exact rational `roundTiesToEven` spec.
+- **Compositional ELF lifting & chunked pinning ([`SimdJson/Exe/Kernels.lean`](SimdJson/Exe/Kernels.lean),
+  [`SimdJson/Exe/FileBytes.lean`](SimdJson/Exe/FileBytes.lean),
+  [`SimdJson/Exe/FileContents.lean`](SimdJson/Exe/FileContents.lean)):** Standalone kernel proofs
+  lift directly into the static ELF once checked `svc`-free; 4 KiB chunked list literals + 2 KiB
+  `decide +kernel` slices verify all 61 KiB of ELF bytes without blowing Lean's kernel stack.
+- **~500-line declarative TCB:** Proving `parseJson ↔ JsonGrammar` (direct RFC 8259 inductive
+  rules) and rational rounding uniqueness erases every reference algorithm from the headline
+  statements.
+- **Bugs fuzzing missed ([`VERIFICATION_FINDINGS.md`](VERIFICATION_FINDINGS.md)):** An OOB
+  read/write on truncated input with adversarial padding (`S2-2`, fixed with 0 added loop
+  instructions), a 2 GiB signed `sxtw` overflow in Stage 1 (`S1-1`), and a 19-digit exponent
+  table-offset bug (`S2-1`).
 
 ---
 
-## Preliminary benchmarks (Apple M4 only)
+## Speed (Apple M4)
 
-All numbers below were measured on **a single Apple M4 machine** across 12 standard `simdjson`
-benchmark files (65 KB to 67 MB) against **`simdjson 5.3.0`** (`b26f71a`), **`yyjson 0.13.0`**
-(`be9bd74`), and **`sonic-cpp`** (`3ecbef2`). The kernels were tuned specifically for Apple M4 and
-have **not** been benchmarked on bare-metal Linux or other AArch64 microarchitectures (e.g., AWS
-Graviton / Neoverse), where `TBL`/`PMULL`/`EOR3` throughput and memory behavior differ.
+Measured on **a single Apple M4** across 12 standard `simdjson` files (65 KB–67 MB) against
+**`simdjson 5.3.0`** (`b26f71a`), **`yyjson 0.13.0`** (`be9bd74`), and **`sonic-cpp`**
+(`3ecbef2`):
 
-Important methodology notes before reading the tables:
-- **Output representation & `ondemand`:** `verified-simdjson` and `simdjson::dom` produce the exact
-  same **flat append-only tape** (`uint64_t[]` + string buffer). `yyjson` and `sonic-cpp` build
-  navigable **pointer/tree DOMs** and are included as reference baselines rather than identical
-  output structures. `simdjson::ondemand` (lazy streaming) is not benchmarked.
-- **Memory footprint tradeoff:** `verified-simdjson` reserves **`25 × len + 2 MiB`** of buffer
-  space (16× tape, 4× index array, 3× string buffer, 1× input, ~1/8× bitmap — ~1.6 GB virtual space
-  for a 65 MB input), compared to ~2–4× for `simdjson::dom` and ~1–2× for `yyjson` in-situ. In the
-  in-process benchmark, all buffers are allocated and zero-touched outside the timed region; in
-  `exe/simdjson`, Linux demand-pages `brk` lazily (so only touched pages fault, ~11.8k minor faults
-  on 65 MB, but `vm.overcommit_memory=2` or tight memory limits will reject `brk` earlier).
-- **In-process vs. whole-process:**
-  - **In-process (native macOS & Linux VM):** times the **proved Stage 1 and Stage 2 kernels**
-    (`stage1_correct`, `stage2_correct`, `Pipeline.pipeline`) from an **unverified** C++ harness
-    ([`bench/exe/inproc_bench.cpp`](bench/exe/inproc_bench.cpp)), with warm reused buffers and
-    caller preconditions (`< 2 GiB`, buffer sizes, 64-byte padding, initialized tables) assumed
-    outside the timer (whereas `simdjson::dom::parser::parse()` checks capacity/padding/depth
-    inside the call). Does not include `.Lexe_used`.
-  - **Whole-process (Linux VM only):** times the **proved static Linux executable**
-    [`exe/simdjson`](exe/simdjson) end-to-end inside an OrbStack Linux AArch64 VM on the M4
-    (cannot run natively on macOS), against static Linux builds of the competitors compiled with
-    `-mcpu=apple-m4` in the same VM.
+- **In-process (native macOS, proved kernels):** **5.02 GB/s** geomean (**1.60×** `simdjson::dom`
+  on identical flat-tape output; **1.53×** vs. best of all three; Stage 1 alone hits **13.0 GB/s**).
+- **Whole-process ([`exe/simdjson`](exe/simdjson), Linux AArch64 VM on M4):** **1.12×–1.72×**
+  faster than `simdjson::dom` writing byte-identical tape to `/dev/shm` (**1.12×–1.25×** on
+  65–67 MB files where process startup is negligible).
 
-To reproduce the benchmarks on a fresh clone (requires Docker for the Linux VM runs):
+**What buys the speed** ([`asm/stage1.S`](asm/stage1.S), [`asm/stage2.S`](asm/stage2.S)):
+sticky 3-mode Stage 1 (ASCII fast path skips UTF-8 and escape chains; `PMULL`/`EOR3` + 4-block
+ring buffer + bidirectional CTZ flattening), a cross-stage backslash bitmap for zero-scan short
+strings, a deferred NEON `umin` control-character check evaluated once at EOF, threaded
+direct-dispatch Stage 2 handlers with zero-join tails, and **arbitrary nesting depth in 2,480 B of
+stack** by storing parent back-links inside open tape slots.
+
+**Caveats:**
+- **M4 only:** Tuned and measured on one Apple M4; not benchmarked on bare-metal Linux or
+  Graviton/Neoverse.
+- **Representation:** `verified-simdjson` and `simdjson::dom` emit the same flat tape
+  (`uint64_t[]` + string buffer). `yyjson` and `sonic-cpp` build pointer/tree DOMs (reference
+  baselines); `simdjson::ondemand` is not benchmarked.
+- **Memory budget:** Reserves **`25 × len + 2 MiB`** virtual space (16× tape, 4× indices, 3×
+  strings, 1× input, ~1/8× bitmap) vs. ~2–4× for `simdjson::dom` and ~1–2× for `yyjson` in-situ.
+  Linux demand-pages `brk` lazily (~11.8k minor faults on 65 MB), though strict overcommit limits
+  hit `brk` earlier.
+- **Harness:** In-process runs call the proved kernels from an unverified C++ harness
+  ([`bench/exe/inproc_bench.cpp`](bench/exe/inproc_bench.cpp)) with warm buffers and preconditions
+  assumed outside the timer; whole-process runs time the proved static ELF end-to-end inside an
+  OrbStack Linux VM (`-mcpu=apple-m4 -O3 -static` for competitors).
+
+Reproduce on a fresh clone (Docker required for Linux runs):
 ```sh
 make bench-deps bench-image
 make inproc-bench   # or: make exe-bench
 ```
 
-### In-process kernel throughput (Apple M4, native macOS, warm buffers, median GB/s — higher is better)
+### In-process kernel throughput (Apple M4, native macOS, median GB/s — higher is better)
 
-Unverified harness calling the proved kernels; built with Apple clang 17.0.0
-(`-arch arm64 -mcpu=native -O3 -DNDEBUG`, [`scripts/inproc_bench.py`](scripts/inproc_bench.py)):
+Apple clang 17.0.0 (`-arch arm64 -mcpu=native -O3 -DNDEBUG`, [`scripts/inproc_bench.py`](scripts/inproc_bench.py)):
 
 | File | Size | `verified` (S1+S2) | Stage 1 only | `simdjson::dom` | `yyjson` (in-situ) | `sonic-cpp` | vs. `simdjson` | vs. best other |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -164,26 +132,22 @@ Unverified harness calling the proved kernels; built with Apple clang 17.0.0
 | `zz_big_twitter64M.json` | 66.94 MB | **6.32** | 11.03 | 4.39 | 3.36 | 2.45 | 1.44× | **1.44×** |
 | **Geometric mean** | | **5.02** | **13.03** | **3.14** | **3.04** | **2.03** | **1.60×** | **1.53×** |
 
-Running the same in-process harness inside the Linux AArch64 VM on the same M4 (`Debian clang 19.1.7
--mcpu=apple-m4 -O3 -DNDEBUG`) gives **4.74 GB/s** geometric mean (**1.55×** vs. `simdjson::dom`,
-**1.48×** vs. best competitor, 1.27×–1.92× across all 12 files — ~5–6% VM overhead across all
-parsers).
+Same harness inside the Linux AArch64 VM (`Debian clang 19.1.7 -mcpu=apple-m4 -O3 -DNDEBUG`):
+**4.74 GB/s** geomean (**1.55×** `simdjson::dom`, **1.48×** vs. best other, 1.27×–1.92× across all
+12 files).
 
-### Whole-process Linux binary (`exe/simdjson`, Linux AArch64 VM on Apple M4)
+### Whole-process Linux binary (`exe/simdjson`, Linux VM on M4, median ms — lower is better)
 
-Whole-process median wall-clock time (ms, lower is better) inside the Linux VM (`aarch64
-7.2.12-orbstack`, 4 KiB pages, `Debian clang 19.1.7 -mcpu=apple-m4 -O3 -static`,
-[`scripts/exe_bench.py`](scripts/exe_bench.py)). On small files (65–150 KB), `exe/simdjson` also
-benefits from skipping static glibc/C++ startup and teardown (~0.1 ms); on the 65–67 MB files
-process startup is negligible.
+`aarch64 7.2.12-orbstack`, 4 KiB pages, `Debian clang 19.1.7 -mcpu=apple-m4 -O3 -static`
+([`scripts/exe_bench.py`](scripts/exe_bench.py)). On 65–150 KB files, `exe/simdjson` also avoids
+~0.1 ms of static glibc startup/teardown; on 65–67 MB files startup is negligible.
 
-#### 1. Writing identical tape output to a file (`/dev/shm`, median ms — lower is better)
+#### 1. Writing byte-identical tape to `/dev/shm`
 
-Both programs read `stdin`, parse JSON, walk the tape to find the used string-buffer length, and
-write the **byte-for-byte identical** `[nwords][nstr][tape][strbuf]` output to `/dev/shm`. Note
-that `simdjson` does not ship a tape-serialization CLI: [`cli_simdjson_write.cpp`](bench/exe/cli_simdjson_write.cpp)
-reads `simdjson::dom`'s internal `parser.doc.tape` / `string_buf` and uses a branched tape walk
-matching `.Lexe_used` (~3.1 ms user time on `zz_big_canada64M.json` vs. ~4.2 ms for `.Lexe_used`):
+Both programs read `stdin`, parse, walk the tape to compute `nstr`, and write
+`[nwords][nstr][tape][strbuf]` to `/dev/shm`. [`cli_simdjson_write.cpp`](bench/exe/cli_simdjson_write.cpp)
+reads `simdjson::dom`'s internal tape/strbuf with a branched walk matching `.Lexe_used` (~3.1 ms
+user time on `zz_big_canada64M.json` vs. ~4.2 ms for `.Lexe_used`):
 
 | File | Input | `exe/simdjson` | `simdjson::dom` | Speedup |
 |---|---:|---:|---:|---:|
@@ -200,12 +164,7 @@ matching `.Lexe_used` (~3.1 ms user time on `zz_big_canada64M.json` vs. ~4.2 ms 
 | `zz_big_canada64M.json` | 65.28 MB | **46.98 ms** | 58.81 ms | **1.25×** |
 | `zz_big_twitter64M.json` | 66.94 MB | **34.86 ms** | 38.94 ms | **1.12×** |
 
-#### 2. Parse and exit (median ms — lower is better)
-
-`exe/simdjson` runs `.Lexe_used` and writes its tape to `/dev/null`; `simdjson::dom`, `yyjson`
-(in-situ), and `sonic-cpp` read `stdin`, parse into memory, and exit without writing `stdout`.
-`readonly` is a minimal static C program that only reads `stdin` (showing the I/O + glibc startup
-floor):
+#### 2. Parse and exit (`/dev/null` for `exe/simdjson`; competitors write nothing)
 
 | File | Input | `readonly` | `exe/simdjson` | `simdjson::dom` | `yyjson` (in-situ) | `sonic-cpp` | vs. best other |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -222,96 +181,72 @@ floor):
 | `zz_big_canada64M.json` | 65.28 MB | 4.78 | **35.67** | 45.49 | 38.72 | 59.29 | **1.09×** |
 | `zz_big_twitter64M.json` | 66.94 MB | 5.53 | **23.59** | 25.55 | 25.81 | 38.15 | **1.08×** |
 
-*Page-size caveat:* Under Linux virtualization on M4, Stage 2 loses 20–40% on string-heavy inputs
-if its tape and string buffer are placed on mixed page sizes (one on 2 MiB transparent huge pages,
-one on 4 KiB pages — reproduced with a plain two-stream C store loop in
-[`scripts/pagesize_probe.sh`](scripts/pagesize_probe.sh)). Under default 4 KiB heap pages,
-`exe/simdjson` is unaffected.
+*Page-size note:* Under Linux virtualization on M4, mixing 2 MiB THP and 4 KiB pages across the
+tape and string buffers costs 20–40% on string-heavy inputs (reproduced in a plain two-stream C
+store loop in [`scripts/pagesize_probe.sh`](scripts/pagesize_probe.sh)). Default 4 KiB heap pages
+are unaffected.
 
 ---
 
-## How it works
+## Verify it yourself
 
-The assembly and proofs are structured in five layers:
+Requires Lean `v4.34.0` (fetched automatically via [`lean-toolchain`](lean-toolchain) with `elan`)
+and `sha256sum`. All Lean dependencies are vendored (`third_party/arm64-semantics`):
 
-1. **Hand-tuned AArch64 assembly ([`asm/stage1.S`](asm/stage1.S), [`asm/stage2.S`](asm/stage2.S), [`asm/simdjson.S`](asm/simdjson.S)):**
-   - **Stage 1 (`_simdjson_stage1_lut`, 1,230 instructions):** 64-byte/iter sticky 3-mode NEON
-     indexer (Mode 0: ASCII + no backslashes, 2-mask fast path; Mode 2: UTF-8 + no backslashes
-     using Keiser–Lemire SIMD UTF-8 validation; Mode 1: full 3-mask escape-chain path) using `TBL`,
-     `PMULL` (`prefixXor`), `EOR3`, and a 4-block delayed ring buffer for flattening.
-   - **Stage 2 (`_simdjson_stage2`, 2,540 instructions):** Threaded direct-dispatch parser with a
-     NEON running-minimum control-character check for strings, container back-links stored directly
-     in the tape (arbitrary nesting depth, 2,480-byte fixed stack), and a 3-tier exact
-     decimal-to-double converter (Clinger → Eisel–Lemire → stack-allocated big-integer fallback).
-   - **Driver (`_start`, ~130 instructions + 26-instruction `.Lexe_used` tail walk):** Zero-libc
-     Linux binary using only `brk`, `read`, `write`, and `exit_group`, wrapped by
-     [`scripts/mkelf.py`](scripts/mkelf.py) into a 2-segment static ELF (`r-x` at `0x400000`,
-     `r--` at `0x404000` holding both lookup tables).
-2. **ELF byte pinning & loading ([`SimdJson/Exe/FileContents.lean`](SimdJson/Exe/FileContents.lean), [`SimdJson/Exe/Load.lean`](SimdJson/Exe/Load.lean)):**
-   `chunked_file_bytes%` pins `exe/simdjson` by SHA-256; kernel-checked `decide +kernel` proofs
-   verify that the ELF bytes contain the exact 3,902 instruction words and both lookup tables;
-   DeepMind's `ElfImage.parse` + loader theorems construct the initial separation-logic state.
-3. **Stage 1 proof ([`SimdJson/Proofs/Stage1Correct.lean`](SimdJson/Proofs/Stage1Correct.lean)):**
-   Proves the NEON/SWAR bit-twiddling (`PMULL` = prefix-XOR, Keiser–Lemire SIMD UTF-8 = RFC 3629
-   DFA) and separation-logic loop invariants for all three modes + ring drain + tail copy.
-4. **Stage 2 proof via erased abstract machine ([`SimdJson/Model/Stage2.lean`](SimdJson/Model/Stage2.lean), [`SimdJson/Proofs/Stage2Statement.lean`](SimdJson/Proofs/Stage2Statement.lean)):**
-   Splits into two independent halves: (a) a pure proof that an abstract state machine produces a
-   tape decoding to `(parseJson input).bind toDom`, and (b) a machine-code proof that every
-   threaded assembly handler simulates one step of that machine safely (including sentinel/padding
-   reads). The abstract machine disappears from the final theorem.
-5. **Whole-binary composition & parser elimination ([`SimdJson/Exe/Assemble.lean`](SimdJson/Exe/Assemble.lean), [`SimdJson/Exe/Headline.lean`](SimdJson/Exe/Headline.lean)):**
-   Lifts both kernel proofs into the ELF image, proves `ReadPhase → Stage1 → Stage2 → StringsEnd →
-   WriteAll → exit_group`, and eliminates `parseJson` and `decimalToBinary64`'s algorithm via pure
-   equivalence proofs against [`JsonGrammar`](SimdJson/Spec/Grammar.lean) and exact rational
-   IEEE-754 rounding ([`Binary64.lean`](SimdJson/Spec/Binary64.lean)).
+```sh
+# 1. Confirm exe/simdjson matches the SHA-256 pinned in SimdJson/Exe/Statement.lean
+sha256sum exe/simdjson
+# 61bb28e4a40bd778bca34697cb0447c943c41dc66c424f4f2133bb64d86b8caf  exe/simdjson
+
+# 2. Check all proofs (~4.5 min from scratch on a 12-core machine)
+lake build
+
+# 3. Audit axioms
+lake env lean --stdin << 'EOF'
+import SimdJson.Main
+#print axioms SimdJson.simdjson_accepts_json
+#print axioms SimdJson.simdjson_rejects_invalid
+#print axioms SimdJson.Exe.valid_start_exists
+#print axioms SimdJson.Exe.grammar_iff
+#print axioms SimdJson.Format.decimal_rounding
+EOF
+```
+
+Expected output: `[propext, Classical.choice, Quot.sound]` only on the pure spec theorems, and the
+same 3 axioms + 571 `._native.bv_decide.ax_*` LRAT axioms on the binary theorems.
 
 ---
 
-## Trust base, limits, and how this was built
+## Trust base & limits
 
-**What you have to read to audit the claim:**
-- [`SimdJson/Main.lean`](SimdJson/Main.lean) and [`SimdJson/Exe/Headline.lean`](SimdJson/Exe/Headline.lean) — the headline statements.
-- [`SimdJson/Spec/Grammar.lean`](SimdJson/Spec/Grammar.lean) and `Json` / `JsonNumber` / `utf8Encode` in [`SimdJson/Spec/Json.lean`](SimdJson/Spec/Json.lean) — declarative RFC 8259 grammar and RFC 3629 UTF-8.
-- [`SimdJson/Spec/Binary64.lean`](SimdJson/Spec/Binary64.lean) — exact rational IEEE-754 `roundTiesToEven` characterization.
-- [`SimdJson/Format/Tape.lean`](SimdJson/Format/Tape.lean) (`toDom`, `decodeTape`) and [`SimdJson/Exe/Spec.lean`](SimdJson/Exe/Spec.lean) (`decodeOutput`, `memoryNeeded`).
-- [`SimdJson/Exe/Statement.lean`](SimdJson/Exe/Statement.lean) (`elf`, `syscalls`) and [`third_party/arm64-semantics`](third_party/arm64-semantics) — byte-for-byte unmodified from `google-deepmind/code-verification` commit `b0f729a` (with non-library directories `Arm64/Testing/`, `CaseStudies/`, `VerifiedLibraries/`, `scripts/`, `tools/` omitted).
+**Spec files to audit (~500 lines):**
+- [`SimdJson/Main.lean`](SimdJson/Main.lean) — headline theorems and `ExeRunsTo`.
+- [`SimdJson/Spec/Grammar.lean`](SimdJson/Spec/Grammar.lean) + `Json` / `JsonNumber` / `utf8Encode` in [`SimdJson/Spec/Json.lean`](SimdJson/Spec/Json.lean) — RFC 8259 & RFC 3629 UTF-8.
+- `toDom` / `decodeTape` in [`SimdJson/Format/Tape.lean`](SimdJson/Format/Tape.lean), [`SimdJson/Spec/Binary64.lean`](SimdJson/Spec/Binary64.lean), and `decodeOutput` / `memoryNeeded` in [`SimdJson/Exe/Spec.lean`](SimdJson/Exe/Spec.lean).
+- [`SimdJson/Exe/Statement.lean`](SimdJson/Exe/Statement.lean) (`elf`, `syscalls`) and unmodified [`third_party/arm64-semantics`](third_party/arm64-semantics) (`b0f729a`, non-library dirs omitted).
 
-**What is trusted:**
-- Lean 4's kernel, standard axioms (`propext`, `Classical.choice`, `Quot.sound`), and Lean's
-  **compiled native** `bv_decide` LRAT checker (`Lean.ofReduceBool`-style compiler trust for the
-  571 bitvector sub-lemmas; zero `bv_decide` axioms under the pure grammar, rounding, printer, and
-  non-vacuity theorems).
-- DeepMind's [`third_party/arm64-semantics`](third_party/arm64-semantics) AArch64/Linux model.
+**Trusted external components:** Lean 4's kernel, Lean's native compiled `bv_decide` LRAT checker
+(for the 571 bitvector sub-lemmas), and DeepMind's `arm64-semantics` AArch64/Linux model.
 
-**Explicit limits and caveats:**
-- **Input size & JSON dialect:** Inputs must be `< 2 GiB` (≥ 2 GiB exits `2`). Where RFC 8259
-  leaves room, the spec matches default `simdjson::dom` (`5.3.0`): lone `\u` surrogates rejected,
-  duplicate object keys preserved in order, no BOM, `-0` parsed as integer `0` (while `-0.0` is
-  double `-0.0`), bare integers outside `[-2^63, 2^64)` rejected with exit `1` rather than coerced
-  to `double`, and floats rounding to ∞ rejected with exit `1`.
-- **Output specification:** The theorem guarantees `decodeOutput stdout = some value` (well-formed
-  tape with valid pointers, counts, and NUL-terminated strings decoding to `value`), not byte-level
-  uniqueness. Empirical tests (`scripts/exe_check.py`) also verified byte-identical output against
-  `simdjson::dom` on 11,718 corpus inputs and 3,000 round-tripped documents.
-- **Syscall & process model gaps vs. real Linux:**
-  - In `arm64-semantics`, `read` and `write` deliver complete transfers (up to `MAX_RW_COUNT`)
-    without short reads/writes or signals. In real Linux, the assembly loops properly on short
-    reads/writes, **but** treats `-EINTR` (`-4`) as a fatal I/O error (exiting `3` rather than
-    retrying).
-  - `brk` models physical OOM synchronously (transitioning to `.OutOfMemory`) rather than Linux's
-    lazy overcommit + `SIGKILL` on page fault, and `ElfImage.loadState` initializes `brk` at fixed
-    `0x40e000` (non-randomized `brk`; the assembly itself queries `brk(0)` dynamically so it runs
-    under ASLR in practice, though the proof does not quantify over randomized `brk` bases).
-- **CPU extensions:** Stage 1 uses `PMULL` and `EOR3` (`FEAT_SHA3`, ARMv8.2+); `arm64-semantics`
-  evaluates both unconditionally, so running the binary requires hardware supporting them (e.g.,
-  Apple Silicon, Graviton3+).
-- **Unverified code:** The C header (`include/verified_simdjson.h`) and benchmark harnesses
-  (`bench/`) are not verified.
+**Explicit limits:**
+- **Dialect & size:** Inputs `< 2 GiB` (`≥ 2 GiB` exits `2`). Matches `simdjson::dom` (`5.3.0`):
+  lone `\u` surrogates rejected, duplicate keys preserved in order, no BOM, `-0` → int `0` (while
+  `-0.0` → double `-0.0`), bare integers outside `[-2^63, 2^64)` and floats rounding to ∞ rejected
+  with exit `1`.
+- **Output uniqueness:** Guarantees `Exe.decodeOutput stdout = some value` (well-formed tape
+  decoding to `value`), not byte-level uniqueness of unreferenced string-buffer bytes;
+  [`scripts/exe_check.py`](scripts/exe_check.py) empirically verified byte-identical output against
+  `simdjson::dom` across 11,718 corpus + 3,000 round-trip inputs.
+- **Linux model gaps:** `arm64-semantics` models complete `read`/`write` transfers (the binary
+  loops on short transfers in real Linux, but exits `3` on `-EINTR` instead of retrying), models
+  `brk` OOM synchronously rather than lazy overcommit + `SIGKILL`, fixes `brkStart = 0x40e000` (the
+  binary queries `brk(0)` dynamically for ASLR), and evaluates `PMULL`/`EOR3` (`FEAT_SHA3`,
+  ARMv8.2+) unconditionally.
+- **Unverified files:** [`include/verified_simdjson.h`](include/verified_simdjson.h) and `bench/`.
 
-**Note on AI-assisted development:** The Lean proofs (~96k LOC) and much of the assembly
-optimization were developed with AI coding agents (Claude). Nothing in the agent-authored proof
-code is trusted: Lean's kernel checks every proof from scratch against the small specifications
-listed above and DeepMind's unmodified machine model.
+**AI-assisted development:** The Lean proofs (~96k LOC) and much of the assembly tuning were
+developed with Claude. None of the agent-written proof code is trusted: Lean's kernel checks every
+proof from scratch against the ~500-line spec above and DeepMind's unmodified machine model.
 
 ---
 
@@ -319,19 +254,19 @@ listed above and DeepMind's unmodified machine model.
 
 | Path | Contents |
 |---|---|
-| [`SimdJson/Main.lean`](SimdJson/Main.lean) | Top-level theorems `simdjson_accepts_json`, `simdjson_rejects_invalid` + companions |
-| [`SimdJson/Spec/`](SimdJson/Spec) | Declarative RFC 8259 grammar (`Grammar.lean`), reference parser (`Json.lean`), rational IEEE-754 spec (`Binary64.lean`), Stage 1 spec |
+| [`SimdJson/Main.lean`](SimdJson/Main.lean) | Top-level theorems (`simdjson_accepts_json`, `simdjson_rejects_invalid`, companions) |
+| [`SimdJson/Spec/`](SimdJson/Spec) | RFC 8259 grammar (`Grammar.lean`), reference parser (`Json.lean`), rational IEEE-754 spec (`Binary64.lean`), Stage 1 spec |
 | [`SimdJson/Format/`](SimdJson/Format) | `simdjson::dom` tape format, `toDom`, `decodeTape`, `printJson`, Stage 2 table specs |
 | [`SimdJson/Model/`](SimdJson/Model) | Erased abstract state machine for Stage 2 |
 | [`SimdJson/Proofs/`](SimdJson/Proofs) | Stage 1, Stage 2, pipeline, RFC grammar equivalence, rounding, and print-parse proofs |
 | [`SimdJson/Exe/`](SimdJson/Exe) | ELF byte pinning, loader, kernel lifting, `ReadPhase`, `ParsePhase`, `StringsEnd`, whole-binary assembly |
 | [`asm/`](asm) | `stage1.S`, `stage2.S`, generated single-file `simdjson.S`, and `stage1_lut.c` |
-| [`exe/simdjson`](exe/simdjson) | The verified 61 KiB static Linux AArch64 ELF binary |
-| [`bench/`](bench), [`scripts/`](scripts) | Whole-process and in-process benchmarks (`bench/exe/Dockerfile`, `scripts/fetch_bench_deps.sh`), corpus/round-trip checkers, page-size probes, and Stage 2 speed lab |
-| [`VERIFICATION_FINDINGS.md`](VERIFICATION_FINDINGS.md) | Real bugs discovered by verification and specification checks |
-| [`third_party/arm64-semantics/`](third_party/arm64-semantics) | Unmodified Google DeepMind AArch64 ISA semantics and `ProofLib` (`b0f729a`, Apache 2.0) |
+| [`exe/simdjson`](exe/simdjson) | Verified 61 KiB static Linux AArch64 ELF binary |
+| [`bench/`](bench), [`scripts/`](scripts) | Benchmarks (`bench/exe/Dockerfile`, `scripts/fetch_bench_deps.sh`), corpus/round-trip checkers, page-size probes |
+| [`VERIFICATION_FINDINGS.md`](VERIFICATION_FINDINGS.md) | Real bugs discovered by verification and spec checks |
+| [`third_party/arm64-semantics/`](third_party/arm64-semantics) | Unmodified Google DeepMind AArch64 ISA semantics & `ProofLib` (`b0f729a`, Apache 2.0) |
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE) for third-party
-attribution of `third_party/arm64-semantics` (Copyright 2026 Google LLC, Apache 2.0).
+[Apache License 2.0](LICENSE). See [`NOTICE`](NOTICE) for third-party attribution of
+`third_party/arm64-semantics` (Copyright 2026 Google LLC, Apache 2.0).
