@@ -25,26 +25,36 @@ over assembled machine code in Lean 4 against Google DeepMind's unmodified
 
 ---
 
-## Main theorem
+## Main theorems
 
-[`SimdJson/Main.lean`](SimdJson/Main.lean) states the top-level theorem directly over the bytes of
-[`exe/simdjson`](exe/simdjson) (pinned at compile time by SHA-256):
+[`SimdJson/Main.lean`](SimdJson/Main.lean) states the top-level correctness theorems directly over
+the bytes of [`exe/simdjson`](exe/simdjson) (pinned at compile time by SHA-256):
 
 ```lean
-theorem simdjson_parses_json (text : List UInt8) (short : text.length < 2 ^ 31) :
-    let run := EveryRun (stdin := text) (memory := 25 * text.length + 2 ^ 21)
-    (∀ value, IsJson text value → run (WritesTape value)) ∧
-    ((¬ ∃ value, IsJson text value) → run Rejects)
+theorem simdjson_accepts_json (text : List UInt8) (json : Json) (value : DomValue)
+    (short : text.length < 2 ^ 31)
+    (grammar : JsonGrammar text json)
+    (dom : toDom json = some value) :
+    ExeRunsTo (stdin := text) (memory := 25 * text.length + 2 ^ 21)
+      (exitCode := 0) (fun stdout => Exe.decodeOutput stdout = some value)
+
+theorem simdjson_rejects_invalid (text : List UInt8)
+    (short : text.length < 2 ^ 31)
+    (invalid : ¬ ∃ json value, JsonGrammar text json ∧ toDom json = some value) :
+    ExeRunsTo (stdin := text) (memory := 25 * text.length + 2 ^ 21)
+      (exitCode := 1) (fun stdout => stdout.size = 0)
 ```
 
 For any byte sequence shorter than 2 GiB and any valid Linux process startup with at least
-`25 * len + 2 MiB` of memory available:
+`25 * len + 2 MiB` of memory available (`ExeRunsTo` guarantees termination with no crash, signal,
+or `stderr` output):
 
-* If `text` is valid RFC 8259 JSON whose numbers `simdjson::dom` can represent (`IsJson`), the
-  process terminates normally with exit status `0`, nothing on `stderr`, and writes a well-formed
-  `simdjson::dom` tape on `stdout` that decodes to `value` (`WritesTape`).
+* If `text` parses under the declarative RFC 8259 grammar (`JsonGrammar`) to a `json` value whose
+  numbers `simdjson::dom` can represent (`toDom json = some value`), the process exits with status
+  `0` and writes a well-formed `simdjson::dom` tape on `stdout` that `Exe.decodeOutput` decodes to
+  `value`.
 * Otherwise (invalid JSON, or valid JSON containing an integer outside `[-2^63, 2^64)` or a float
-  rounding to ∞), it terminates normally with exit status `1` and writes nothing (`Rejects`).
+  rounding to ∞), the process exits with status `1` and writes nothing to `stdout`.
 
 Companion theorems in [`SimdJson/Main.lean`](SimdJson/Main.lean) and
 [`SimdJson/Exe/Theorems.lean`](SimdJson/Exe/Theorems.lean):
@@ -78,7 +88,8 @@ lake build
 # 3. Audit axioms on the headline theorems
 lake env lean --stdin << 'EOF'
 import SimdJson.Main
-#print axioms SimdJson.simdjson_parses_json
+#print axioms SimdJson.simdjson_accepts_json
+#print axioms SimdJson.simdjson_rejects_invalid
 #print axioms SimdJson.Exe.valid_start_exists
 #print axioms SimdJson.Exe.grammar_iff
 #print axioms SimdJson.Format.decimal_rounding
@@ -88,8 +99,8 @@ EOF
 Expected axiom output:
 - `valid_start_exists`, `grammar_iff`, `grammar_unique`, `print_is_json`, `decimal_rounding`,
   `nearest_unique`: **`[propext, Classical.choice, Quot.sound]`** only.
-- `simdjson_parses_json`, `simdjson_refuses_long_text`, `simdjson_round_trip`, `exe_parses_json`,
-  `exe_parses_json_or_stops`, `exe_correct_standard`:
+- `simdjson_accepts_json`, `simdjson_rejects_invalid`, `simdjson_refuses_long_text`,
+  `simdjson_round_trip`, `exe_parses_json`, `exe_parses_json_or_stops`, `exe_correct_standard`:
   **`[propext, Classical.choice, Quot.sound]`** plus **571 `._native.bv_decide.ax_*`** LRAT
   certificate axioms, and nothing else.
 
@@ -308,7 +319,7 @@ listed above and DeepMind's unmodified machine model.
 
 | Path | Contents |
 |---|---|
-| [`SimdJson/Main.lean`](SimdJson/Main.lean) | Top-level theorem `simdjson_parses_json` + companions |
+| [`SimdJson/Main.lean`](SimdJson/Main.lean) | Top-level theorems `simdjson_accepts_json`, `simdjson_rejects_invalid` + companions |
 | [`SimdJson/Spec/`](SimdJson/Spec) | Declarative RFC 8259 grammar (`Grammar.lean`), reference parser (`Json.lean`), rational IEEE-754 spec (`Binary64.lean`), Stage 1 spec |
 | [`SimdJson/Format/`](SimdJson/Format) | `simdjson::dom` tape format, `toDom`, `decodeTape`, `printJson`, Stage 2 table specs |
 | [`SimdJson/Model/`](SimdJson/Model) | Erased abstract state machine for Stage 2 |
